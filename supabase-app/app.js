@@ -22095,6 +22095,15 @@ async function postSalesOrderDeposit(order, amount) {
   return { invoiceNo, debitAccount, postedAt };
 }
 
+function salesOrderFreightPrintLine(order) {
+  const amount = Number(order.freight_amount || 0);
+  if (!(amount > 0)) return null;
+  // Freight is a non-stock charge; it does not wait for a parts reservation.
+  const issued = /quotation|quote|void|reversed|cancel/i.test(order.status || '') ? 0 : 1;
+  const shipped = issued && salesOrderFullyShipped(order) ? 1 : 0;
+  return ['', 'Freight', 'Each', 1, issued, shipped, money(amount), money(amount)];
+}
+
 async function printSalesOrder(orderNo, sourceOrder = null) {
   const order = sourceOrder || currentRows.find((row) => row.order_no === orderNo);
   if (!order) return;
@@ -22103,7 +22112,8 @@ async function printSalesOrder(orderNo, sourceOrder = null) {
   try {
   const title = String(order.status || "").toLowerCase() === "quotation" ? "Sales Quote" : "Sales Order";
   const printLines = (order._lines || []).map((line) => [line.sku, line.description || line.product_name || "", line.unit || "Each", line.qty, line.issued_qty || 0, line.shipped_qty || 0, money(line.price), money(Number(line.qty || 0) * Number(line.price || 0))]);
-  if (Number(order.freight_amount || 0) > 0) printLines.push(["", "Freight", "Each", 1, 0, 0, money(order.freight_amount), money(order.freight_amount)]);
+  const freightLine = salesOrderFreightPrintLine(order);
+  if (freightLine) printLines.push(freightLine);
   const deposit = Math.max(0, Number(order.deposit_amount || 0));
   if (deposit > 0) printLines.push(["", "Less: Customer Deposit", "", "", "", "", "", money(-deposit)]);
   let html = printableDocumentHtml({
