@@ -143,8 +143,14 @@ async function appDatabaseFetch(input, init) {
   // This stable SQL function only reads inventory. POST is the RPC transport,
   // not a mutation; visiting Products must not evict every module's data.
   const url = String(input?.url || input || "").split("?")[0];
-  const readOnlyRpc = method === "POST" && url.endsWith("/rest/v1/rpc/get_product_inventory_control_totals");
+  const readOnlyRpc = method === "POST" && ["/rest/v1/rpc/get_product_inventory_control_totals", "/rest/v1/rpc/document_edit"].some(path=>url.endsWith(path));
   const writes = !readOnlyRpc && !["GET", "HEAD", "OPTIONS"].includes(method);
+  if (writes && globalThis.__lmsDocumentEditToken && url.startsWith(SUPABASE_URL + '/rest/v1/')) {
+    if (globalThis.__lmsDocumentEditFailure && !url.endsWith('/rpc/document_edit')) throw new Error(globalThis.__lmsDocumentEditFailure);
+    const headers=new Headers(init?.headers || input?.headers || {});
+    headers.set('x-lms-edit-token',globalThis.__lmsDocumentEditToken);
+    init={...init,headers};
+  }
   if (writes) { viewWritesInProgress += 1; invalidateChangedTable(url.split("/rest/v1/")[1]?.split("/")[0]); }
   try {
     const response = await fetch(input, init);
@@ -48050,3 +48056,130 @@ async function reviewFullCheckReversal(checkRunNo) {
     dialog.showModal();
   } catch(error) {alert(error.message || String(error));}
 }
+
+// Versioned form saves: the database serializes each document and its child rows.
+let documentEditorSnapshot = null;
+let documentEditorSavePending = false;
+
+async function readVersionedDocument(table, row) {
+  const {data,error}=await supabase.rpc('document_edit',{p_action:'read',p_table:table,p_id:row.id});
+  if(error)throw error;
+  if(!data?.record || data.revision == null)throw new Error('Could not load a safe edit snapshot. Refresh and reopen the record.');
+  return {row:{...row,...data.record},revision:data.revision};
+}
+
+function showDocumentEditConflict(message) {
+  const body=$('modalBody');
+  body.querySelector('[data-edit-conflict]')?.remove();
+  const notice=document.createElement('div');notice.dataset.editConflict='1';notice.className='notice warning';notice.setAttribute('role','alert');
+  notice.innerHTML=`<strong>Save stopped — your entries are still here.</strong><p>${esc(message)}</p><p>Review the latest saved record, then copy or download your entries before reopening it. Nothing from this attempt overwrote the other user's save.</p><button type="button" data-edit-review>View latest saved record</button> <button type="button" data-edit-download>Download my entries</button>`;
+  body.prepend(notice);
+  const snapshot=documentEditorSnapshot;
+  notice.querySelector('[data-edit-download]').onclick=()=>{
+    const rows=[...body.querySelectorAll('input,select,textarea')].filter(el=>!['password','file','hidden'].includes(el.type)).map(el=>[el.dataset.productField||el.dataset.field||el.dataset.adminPart||el.dataset.adminLabor||el.name||el.id||'Field',el.type==='checkbox'?String(el.checked):el.value]);
+    downloadCsv([['Field','My entered value'],...rows],'unsaved-document-edits.csv');
+  };
+  notice.querySelector('[data-edit-review]').onclick=async()=>{
+    try {
+      const latest=await readVersionedDocument(snapshot.table,{id:snapshot.id});
+      const dialog=document.createElement('dialog');dialog.style.cssText='max-width:95vw;width:1000px;max-height:85vh;overflow:auto;padding:24px;border:1px solid #b8c9c9;border-radius:12px';
+      const safeEntries=Object.entries(latest.row).filter(([key,value])=>!key.startsWith('_')&&!/signature|photo|attachment|password/i.test(key)&&value!==null&&typeof value!=='object');
+      let html='<h2>Latest saved record</h2><p>Your unsaved form remains open behind this view.</p><table><tbody>'+safeEntries.map(([key,value])=>`<tr><th>${esc(key.replaceAll('_',' '))}</th><td>${esc(value)}</td></tr>`).join('')+'</tbody></table>';
+      for(const key of ['_lines','_parts','_issues','_labor']) {
+        const rows=latest.row[key];if(!rows?.length)continue;
+        const columns=Object.keys(rows[0]).filter(k=>!/(^id$|_id$|signature|photo|attachment)/i.test(k));
+        html+=`<h3>${esc(key.slice(1))}</h3>`+simpleTable(rows,columns,{filters:false});
+      }
+      dialog.innerHTML=html+'<button type="button" data-close-latest>Close latest view</button>';
+      dialog.querySelector('[data-close-latest]').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();document.body.appendChild(dialog);dialog.showModal();
+    } catch(error){alert(error.message||error);}
+  };
+}
+
+async function runVersionedDocumentSave(table, save) {
+  const record=editing;
+  if(!record?.id)return save();
+  if(documentEditorSavePending)return null;
+  const snapshot=documentEditorSnapshot;
+  if(!snapshot || snapshot.table!==table || snapshot.id!==record.id) {
+    alert('This editor does not have a current revision. Your entries are still here. Copy them, then reopen the record before saving.');return null;
+  }
+  documentEditorSavePending=true;
+  const token=crypto.randomUUID(),body=$('modalBody'),firstChild=body.firstElementChild;
+  let acquired=false,timer;
+  const wasInert=body.inert;body.inert=true;
+  const buttons=['modalSave','modalCancel','modalClose'].map(id=>$(id)).filter(Boolean).map(button=>({button,disabled:button.disabled}));
+  buttons.forEach(({button})=>button.disabled=true);
+  try {
+    const {error}=await supabase.rpc('document_edit',{p_action:'begin',p_table:table,p_id:record.id,p_revision:snapshot.revision,p_token:token});
+    if(error){showDocumentEditConflict(error.message||String(error));return null;}
+    acquired=true;
+    if(editing!==record || body.firstElementChild!==firstChild)return null;
+    globalThis.__lmsDocumentEditToken=token;
+    globalThis.__lmsDocumentEditFailure=null;
+    timer=setInterval(async()=>{
+      try {
+        const {error}=await supabase.rpc('document_edit',{p_action:'renew',p_table:table,p_id:record.id,p_token:token});
+        if(error && globalThis.__lmsDocumentEditToken===token)globalThis.__lmsDocumentEditFailure=error.message||'The save session could not be renewed.';
+      } catch(error) {if(globalThis.__lmsDocumentEditToken===token)globalThis.__lmsDocumentEditFailure=error.message||'The save session could not be renewed.';}
+    },20000);
+    return await save();
+  } catch(error) {
+    alert('Save could not finish. Your entries remain in the form.\n\n'+(error.message||error));return null;
+  } finally {
+    clearInterval(timer);
+    if(acquired) {
+      try {
+        const {data,error}=await supabase.rpc('document_edit',{p_action:'end',p_table:table,p_id:record.id,p_token:token});
+        if(documentEditorSnapshot===snapshot && body.firstElementChild===firstChild) {
+          if(error)documentEditorSnapshot=null;
+          else snapshot.revision=data.revision;
+        }
+      } catch(_) {if(documentEditorSnapshot===snapshot)documentEditorSnapshot=null;}
+    }
+    globalThis.__lmsDocumentEditToken=null;globalThis.__lmsDocumentEditFailure=null;
+    documentEditorSavePending=false;
+    body.inert=wasInert;
+    if(body.contains(firstChild))buttons.forEach(({button,disabled})=>button.disabled=disabled);
+  }
+}
+
+function versionedDocumentOpener(table, open, copyArgument = false) {
+  return async function(row,...args) {
+    const copy=copyArgument && args[0]?.copy;
+    if(!row?.id || copy){documentEditorSnapshot=null;return open(row,...args);}
+    try {
+      const fresh=await readVersionedDocument(table,row);
+      const result=await open(fresh.row,...args);
+      if(editing?.id===row.id)documentEditorSnapshot={table,id:row.id,revision:fresh.revision};
+      return result;
+    } catch(error){alert('Could not open the latest record safely. '+(error.message||error));}
+  };
+}
+
+// Central adapters keep the existing save/validation workflows intact.
+openPurchaseOrderModal=versionedDocumentOpener('purchase_orders',openPurchaseOrderModal);
+openSalesOrderModal=versionedDocumentOpener('sales_orders',openSalesOrderModal);
+openWorkOrderEditModal=versionedDocumentOpener('work_orders',openWorkOrderEditModal);
+openQuotationModal=versionedDocumentOpener('quotations',openQuotationModal);
+openAssetModal=versionedDocumentOpener('assets',openAssetModal,true);
+openOutsideFleetModal=versionedDocumentOpener('outside_customer_fleet',openOutsideFleetModal);
+openProductModal=versionedDocumentOpener('products',openProductModal);
+const unguardedOpenMasterModal=openModal;
+openModal=async function(row){return ['customers','vendors'].includes(currentCfg?.table)?versionedDocumentOpener(currentCfg.table,unguardedOpenMasterModal)(row):unguardedOpenMasterModal(row);};
+const unguardedSavePurchaseOrder=savePurchaseOrderModal;
+savePurchaseOrderModal=(...args)=>runVersionedDocumentSave('purchase_orders',()=>unguardedSavePurchaseOrder(...args));
+const unguardedSaveSalesOrder=saveSalesOrderModal;
+saveSalesOrderModal=(...args)=>runVersionedDocumentSave('sales_orders',()=>unguardedSaveSalesOrder(...args));
+const unguardedSaveWorkOrder=saveWorkOrderEditModal;
+saveWorkOrderEditModal=(...args)=>runVersionedDocumentSave('work_orders',()=>unguardedSaveWorkOrder(...args));
+const unguardedSaveQuote=saveQuotationModal;
+saveQuotationModal=(...args)=>runVersionedDocumentSave('quotations',()=>unguardedSaveQuote(...args));
+const unguardedSaveAsset=saveAssetModal;
+saveAssetModal=(...args)=>runVersionedDocumentSave('assets',()=>unguardedSaveAsset(...args));
+const unguardedSaveOutside=saveOutsideFleetModal;
+saveOutsideFleetModal=(...args)=>runVersionedDocumentSave('outside_customer_fleet',()=>unguardedSaveOutside(...args));
+const unguardedSaveProduct=saveProductModal;
+saveProductModal=(...args)=>runVersionedDocumentSave('products',()=>unguardedSaveProduct(...args));
+const unguardedSaveMaster=saveModal;
+saveModal=(...args)=>['customers','vendors'].includes(currentCfg?.table)?runVersionedDocumentSave(currentCfg.table,()=>unguardedSaveMaster(...args)):unguardedSaveMaster(...args);

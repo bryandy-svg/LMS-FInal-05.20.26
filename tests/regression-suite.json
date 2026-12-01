@@ -158,5 +158,6 @@
   "outside-fleet-details",
   "parts-requirements",
   "sales-order-closed-period-edit",
-  "sales-order-freight-print"
+  "sales-order-freight-print",
+  "document-edit-concurrency"
 ]
