@@ -2,7 +2,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const s=fs.readFileSync('supabase-app/app.js','utf8');
 const start=s.indexOf('async function acceptReceivedWorkOrderParts('),end=s.indexOf('\n}',start)+2;
 let calls=[],fail=true,closed=0;const button={};
-const ctx=vm.createContext({supabase:{rpc:async(name,args)=>{calls.push({name,args});return {error:fail?{message:'test failure'}:null,data:[]}}},invalidateViewReads:()=>{},productMeta:{products:[{qty:4}]},$:()=>button,alert:()=>{},closeModal:()=>closed++,renderPurchasingView:async()=>{}});
+const ctx=vm.createContext({modalDirty:true,prepareReceiptWorkOrderAcceptance:async()=>{},supabase:{rpc:async(name,args)=>{calls.push({name,args});return {error:fail?{message:'test failure'}:null,data:[]}}},invalidateViewReads:()=>{},productMeta:{products:[{qty:4}]},$:()=>button,alert:()=>{},closeModal:()=>closed++,renderPurchasingView:async()=>{}});
 vm.runInContext(s.slice(start,end),ctx);
 (async()=>{
  assert.equal(await ctx.acceptReceivedWorkOrderParts({id:'po'},[{gr_no:'GR-1'}]),false);
