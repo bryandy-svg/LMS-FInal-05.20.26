@@ -15290,6 +15290,13 @@ async function renderPurchasingView() {
     getViewRows("stock_movements").catch(() => []),
   ]);
   const reversedReceiptRefs = new Set((stockMovements || []).filter((row) => /goods receipt reversal/i.test(row.type || "") || /^REV-GR-/i.test(row.reference_no || "")).map((row) => String(row.reference_no || "").replace(/^REV-/, "")));
+  const receiptPoIds=[...new Set(receipts.map(r=>r.po_id).filter(Boolean))],workOrderPoIds=new Set();
+  for(let offset=0;offset<receiptPoIds.length;offset+=100) {
+    const {data,error}=await supabase.from('purchase_orders').select('id,purchase_purpose,ap_support_wo_no,linked_customer').in('id',receiptPoIds.slice(offset,offset+100));
+    if(error)throw error;
+    (data || []).filter(isWorkOrderPurchaseOrder).forEach(po=>workOrderPoIds.add(po.id));
+  }
+  receipts.forEach(gr=>{gr._work_order_po=workOrderPoIds.has(gr.po_id);});
   receipts.forEach((gr) => { gr._has_reversal_movement = reversedReceiptRefs.has(String(gr.gr_no || "")); });
   currentRows = pos.filter((po) => !/manual journal ap/i.test(`${po.status || ""} ${po.notes || ""}`) && !isBeginningBalanceApRecord(po)).sort((a, b) => String(b.po_date || "").localeCompare(String(a.po_date || "")));
   const statusCorrections = [];
@@ -18283,8 +18290,9 @@ async function postAutomaticPurchaseShopIssuance(po, receiptRows = [], grNo = ""
   await writeAuditLog({ tableName: "stock_movements", action: "Automatic PO Shop Issuance Posted", afterData: { po_no: po.po_no, gr_no: grNo, ...record, lines: savedLines.map((line) => ({ sku: line.product.sku, qty: line.qty, unit_cost: line.unit_cost })) } });
 }
 
-async function acceptReceivedWorkOrderParts(po, receiptRows) {
+async function acceptReceivedWorkOrderParts(po, receiptRows, { recoveryForm = true } = {}) {
   try {
+    await prepareReceiptWorkOrderAcceptance(po, receiptRows);
     const { data, error } = await supabase.rpc('accept_work_order_receipts', { p_po_id: po.id, p_gr_nos: receiptRows.map(row => row.gr_no) });
     if (error) throw error;
     // RPC changes inventory on the server; discard the receipt form's pre-issue quantities.
@@ -18292,6 +18300,9 @@ async function acceptReceivedWorkOrderParts(po, receiptRows) {
     invalidateViewReads();
     return true;
   } catch (error) {
+    if (!recoveryForm) { alert('The receipt is already posted. WO acceptance still needs review. Do not receive again.\n\n'+(error.message || error)); return false; }
+    modalDirty = false;
+    for (const id of ['modalClose','modalCancel']) { $(id).disabled=false; $(id).onclick=()=>closeModal(true); }
     $('modalSave').textContent = 'Retry WO acceptance';
     $('modalSave').onclick = async () => {
       const button = $('modalSave'); button.disabled = true;
@@ -18305,6 +18316,41 @@ async function acceptReceivedWorkOrderParts(po, receiptRows) {
     alert('Goods Receipt is already posted. Automatic work-order acceptance needs attention. Do not receive these goods again. Use Retry WO acceptance after resolving the issue.\n\n' + (error.message || error));
     return false;
   }
+}
+
+async function prepareReceiptWorkOrderAcceptance(po, receiptRows) {
+  const [header, lines] = await Promise.all([
+    supabase.from('purchase_orders').select('*').eq('id',po.id).single(),
+    supabase.from('purchase_order_lines').select('*').eq('po_id',po.id),
+  ]);
+  if(header.error)throw header.error;if(lines.error)throw lines.error;
+  const fresh={...header.data,_lines:lines.data || []};
+  if(!isWorkOrderPurchaseOrder(fresh))throw new Error('This purchase order is not allocated to a work order. Review its destination first.');
+  const workOrders=await getAll('work_orders',{strict:true});
+  const parts=await getAll('work_order_parts',{strict:true});
+  const allocated=fresh._lines.map(line=>({...line,wo_no:line.wo_no || fresh.ap_support_wo_no}));
+  // Never create a second demand row when staff may already have issued the received part manually.
+  for(const line of allocated.filter(line=>receiptRows.some(r=>r.product_id===line.product_id))) {
+    const wo=workOrders.find(w=>w.wo_no===line.wo_no);
+    const manual=parts.find(part=>part.wo_id===wo?.id && part.product_id===line.product_id
+      && Number(part.accepted_qty)>0 && !/cancel|return|void/i.test(part.status || '') && !workOrderPartOriginPo(part));
+    if(manual)throw new Error(line.sku+' already has an accepted part on '+line.wo_no+' without a PO link. Review and link that existing issuance before retrying; no second stock deduction was made.');
+  }
+  const rows=planWorkOrderPoReservations(fresh,allocated,parts,workOrders);
+  if(rows.length)await upsertMany('work_order_parts',rows,'id');
+}
+
+async function retryGoodsReceiptAcceptance(row, button) {
+  if(!row || button?.disabled)return;
+  if(button)button.disabled=true;
+  try {
+    const {data:po,error}=await supabase.from('purchase_orders').select('*').eq('id',row.po_id).single();
+    if(error)throw error;
+    if(await acceptReceivedWorkOrderParts(po,[row],{recoveryForm:false})) {
+      alert('Work-order acceptance completed. This receipt was not received again.');
+      await renderGoodsReceiptsView();
+    }
+  } catch(error){alert(error.message || error);} finally {if(button)button.disabled=false;}
 }
 
 async function ensureGoodsReceiptWorkOrderReservations(po, receiptRows = []) {
@@ -18907,7 +18953,7 @@ function goodsReceiptsTableHtml(rows) {
 
 function goodsReceiptRowHtml(row) {
   const reversed = isReversedGoodsReceipt(row);
-  return `<tr>${currentCfg.heads.map((h) => `<td>${cell(h, row[h], row)}</td>`).join("")}<td><div class="rowactions">${reversed ? badge("Reversed") : `<button class="rowbtn primary" type="button" data-review-gr-ap="${esc(row.po_no || "")}">AP Review</button><button class="rowbtn danger" type="button" data-reverse-gr="${esc(row.gr_no)}">Reverse</button>`}</div></td></tr>`;
+  return `<tr>${currentCfg.heads.map((h) => `<td>${cell(h, row[h], row)}</td>`).join("")}<td><div class="rowactions">${reversed ? badge("Reversed") : `<button class="rowbtn primary" type="button" data-review-gr-ap="${esc(row.po_no || "")}">AP Review</button>${row._work_order_po && !row.work_order_acceptance ? `<button class="rowbtn" type="button" data-retry-gr-wo="${esc(row.gr_no)}">Retry WO acceptance</button>` : ""}<button class="rowbtn danger" type="button" data-reverse-gr="${esc(row.gr_no)}">Reverse</button>`}</div></td></tr>`;
 }
 
 function openGoodsReceiptRecord(rows, requestedReference = "") {
@@ -18945,6 +18991,7 @@ function openGoodsReceiptRecord(rows, requestedReference = "") {
 }
 
 function bindGoodsReceiptRows() {
+  document.querySelectorAll("[data-retry-gr-wo]").forEach(button=>button.onclick=()=>retryGoodsReceiptAcceptance(currentRows.find(row=>row.gr_no===button.dataset.retryGrWo),button));
   document.querySelectorAll("[data-review-gr-ap]").forEach((b) => b.onclick = () => openApReviewForGoodsReceipt(b.dataset.reviewGrAp));
   document.querySelectorAll("[data-reverse-gr]").forEach((b) => b.onclick = () => reverseGoodsReceipt(b.dataset.reverseGr));
   document.querySelectorAll(".column-filter").forEach((input) => input.oninput = applyColumnFilters);
@@ -20869,12 +20916,12 @@ async function renderSalesPartsToOrderView() {
 
 async function notifyReceivedPartsRequirements(receiptRows) {
   if(!canAccess('orders')&&!canAccess('repairs'))return false;
-  const viewAtStart=state.view, bodyAtStart=$('modalBody').firstElementChild;
+  const viewAtStart=currentView, bodyAtStart=$('modalBody').firstElementChild;
   try {
     const ids=new Set(receiptRows.map(row=>row.product_id).filter(Boolean));
     const skus=new Set(receiptRows.map(row=>String(row.sku||'').trim().toLowerCase()).filter(Boolean));
     const rows=(await loadPartsRequirements(receiptRows)).filter(row=>ids.has(row.product_id)||skus.has(String(row.sku||'').trim().toLowerCase()));
-    if(!rows.length || state.view!==viewAtStart || $('modalBody').firstElementChild!==bodyAtStart)return false;
+    if(!rows.length || currentView!==viewAtStart || $('modalBody').firstElementChild!==bodyAtStart)return false;
     $('modalTitle').textContent='Parts received — pending issuance review';
     $('modalBody').innerHTML=`<div class="notice success">Goods Receipt is saved. These received parts have ${rows.length} pending requirement(s). Directly linked work-order allocations keep their automatic issuance; remaining requirements below need review. Use Review WO / SO to decide what to issue or sell. Shared stock is not a guarantee that every order can be filled.</div>${partsRequirementsTable(rows)}`;
     $('modalSave').textContent='Close';$('modalSave').onclick=closeModal;$('modal').style.display='flex';
@@ -48140,7 +48187,7 @@ async function runVersionedDocumentSave(table, save) {
     globalThis.__lmsDocumentEditToken=null;globalThis.__lmsDocumentEditFailure=null;
     documentEditorSavePending=false;
     body.inert=wasInert;
-    if(body.contains(firstChild))buttons.forEach(({button,disabled})=>button.disabled=disabled);
+    buttons.forEach(({button,disabled})=>button.disabled=disabled);
   }
 }
 
