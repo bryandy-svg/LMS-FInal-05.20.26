@@ -4018,7 +4018,7 @@ function enhanceCompactModuleWorkspace() {
     title.classList.add('module-title-with-date');
     title.append(asOf, $('inventoryApplyAsOf'));
   }
-  const stats = root.querySelector(':scope > .stats');
+  const stats = root.querySelector(':scope > .stats, :scope > [data-products-screen] > .stats');
   if (stats && !root.querySelector('#moduleSummaryToggle')) {
     const key = 'lms.workspace.summary:' + (session?.user?.id || 'guest') + ':' + currentView;
     const button = document.createElement('button');
