@@ -160,5 +160,6 @@
   "sales-order-closed-period-edit",
   "sales-order-freight-print",
   "document-edit-concurrency",
-  "receipt-acceptance-recovery"
+  "receipt-acceptance-recovery",
+  "products-loading-scope"
 ]
