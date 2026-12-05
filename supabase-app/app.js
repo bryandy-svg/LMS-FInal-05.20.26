@@ -13605,116 +13605,122 @@ async function ensureProductToolMetadata() {
 }
 
 function installProductQuickToolbar(host) {
-  const bar = document.createElement("div");
-  bar.className = "toolbar product-management-tools";
-  bar.innerHTML = `<button id="addWarehouseBtn">Add warehouse</button><button id="createMotherPartBtn">Create mother part</button><button class="primary" id="addProductBtn">Add product</button><button id="inventoryCountSheetBtn">Inventory count sheet</button><button id="productMassMarkupBtn">Mass markup %</button><button id="productTemplateBtn">Download product template</button><button id="productUploadBtn">Upload product list</button><button id="productQtyCostTemplateBtn">Download qty/cost template</button><button id="productQtyCostUploadBtn">Upload qty/cost update</button><button id="productsCsvBtn">Excel</button><button id="productsQuickPrintBtn">PDF / Print</button>`;
-  host.prepend(bar);
-  const bind = (id, action, { metadata = false, products = false } = {}) => {
-    const button = bar.querySelector(`#${id}`);
+  const bind = (id, action, metadata = false) => {
+    const button = host.querySelector('#' + id);
+    button.disabled = false;
     button.onclick = async () => {
       if (button.disabled) return;
-      const label = button.textContent;
       button.disabled = true;
-      button.textContent = "Loading…";
       try {
-        const [rows] = await Promise.all([products ? getViewRows("products") : Promise.resolve(null), metadata ? ensureProductToolMetadata() : Promise.resolve()]);
-        if (currentView !== "products" || !host.isConnected) {
-          // The full Products view may replace this toolbar while loading.
-          if (currentView !== "products") return;
-        }
-        if (rows && host.isConnected) { currentRows = rows; productMeta.products = rows; }
-        await action();
+        if (metadata) await ensureProductToolMetadata();
+        if (host.isConnected && currentView === 'products') await action();
       } catch (error) { alert(error.message || String(error)); }
-      finally { button.disabled = false; button.textContent = label; }
+      finally { button.disabled = false; }
     };
   };
-  bind("addProductBtn", () => openProductModal(), { metadata: true });
-  bind("addWarehouseBtn", () => quickCreateMaster("warehouses", "Warehouse"), { metadata: true });
-  bind("createMotherPartBtn", openCreateMotherPartModal, { metadata: true });
-  bind("inventoryCountSheetBtn", openInventoryCountSheet, { products: true });
-  bind("productMassMarkupBtn", openMassMarkupModal, { products: true });
-  bind("productsCsvBtn", exportProductMasterCsv, { products: true });
-  bar.querySelector("#productTemplateBtn").onclick = downloadProductImportTemplate;
-  bar.querySelector("#productQtyCostTemplateBtn").onclick = downloadProductQtyCostUpdateTemplate;
-  bar.querySelector("#productUploadBtn").onclick = () => $("productFileImport").click();
-  bar.querySelector("#productQtyCostUploadBtn").onclick = () => $("productQtyCostFileImport").click();
-  $("productFileImport").onchange = importProductTemplateFile;
-  $("productQtyCostFileImport").onchange = importProductQtyCostUpdateFile;
-  bar.querySelector("#productsQuickPrintBtn").onclick = () => window.print();
+  bind('addProductBtn', () => openProductModal(), true);
+  bind('addWarehouseBtn', () => quickCreateMaster('warehouses', 'Warehouse'), true);
+  bind('createMotherPartBtn', openCreateMotherPartModal, true);
+  bind('productTemplateBtn', downloadProductImportTemplate);
+  bind('productQtyCostTemplateBtn', downloadProductQtyCostUpdateTemplate);
+  bind('productUploadBtn', () => $('productFileImport').click());
+  bind('productQtyCostUploadBtn', () => $('productQtyCostFileImport').click());
+  $('productFileImport').onchange = importProductTemplateFile;
+  $('productQtyCostFileImport').onchange = importProductQtyCostUpdateFile;
+}
+
+let productLoadScope = { zero: false, inactive: false };
+
+function productScreenHtml(stats, openPOs, awaitingMatch, issuableOrders, loading = false) {
+  return `
+    <div class="toolbar product-toolbar">
+      <input class="searchbox" id="productSearch" placeholder="Search SKU, name, supplier, location">
+      ${selectHtml("productCategoryFilter", "All categories", productMeta.categories)}
+      ${selectHtml("productWarehouseFilter", "All warehouses", productMeta.warehouses)}
+      ${selectHtml("productStatusFilter", "All statuses", ["Active", "Low", "Out", "Inactive", "Discontinued"])}
+      <label><input type="checkbox" id="productIncludeZero" ${productLoadScope.zero ? "checked" : ""}> Include zero balances</label>
+      <label><input type="checkbox" id="productIncludeInactive" ${productLoadScope.inactive ? "checked" : ""}> Include inactive</label>
+      <button id="addWarehouseBtn">Add warehouse</button>
+      <button id="createMotherPartBtn">Create mother part</button>
+      <button class="primary" id="addProductBtn">Add product</button>
+    </div>
+    <div class="stats" id="productStats">
+      ${stat("Loaded Products", stats.count, `${stats.inactive} inactive`)}
+      ${stat("Total Units On Hand", stats.qty, "Across all inventory")}
+      ${stat("Total Inventory Value", loading ? "…" : money(stats.value), "Across all inventory")}
+      ${stat("Needs Attention (loaded)", stats.low, `${stats.out} out of stock`)}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title"><strong>Inventory Process Flow</strong><span>Use documents for every stock change so accounting, costing, and history stay clean.</span></div></div>
+      <div class="quick-grid" id="productFlow">
+        ${flowCard("purchasing", "1. Buy", "Create PO to vendor", `${openPOs} open POs`)}
+        ${flowCard("purchasing", "2. Receive", "Post goods receipt from PO", "Received stock becomes available")}
+        ${flowCard("accounting", "3. Match & Pay", "Match PO, GR, and vendor invoice", `${awaitingMatch} need review`)}
+        ${flowCard("orders", "4. Issue", "Issue only received goods", `${issuableOrders} orders pending`)}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title"><strong>Product Master</strong><span id="productLoadStatus" role="status">${loading ? "Loading inventory details…" : `${currentRows.length.toLocaleString()} products loaded. Search and filters cover the selected inventory scope.`}</span></div><div class="actions"><button id="productColumnsBtn">Columns</button><button id="inventoryCountSheetBtn">Inventory count sheet</button><button id="productMassMarkupBtn">Mass markup %</button><button id="productTemplateBtn">Download product template</button><button id="productUploadBtn">Upload product list</button><button id="productQtyCostTemplateBtn">Download qty/cost template</button><button id="productQtyCostUploadBtn">Upload qty/cost update</button><button id="productsCsvBtn">Excel</button><button onclick="window.print()">PDF / Print</button></div></div>
+      <div class="column-chooser" id="productColumnChooser" hidden>${productColumnChooserHtml()}</div>
+      <div id="productTableHost">${productTableHtml([]).replace("No products match the current filters.", loading ? "Loading products…" : "Preparing products…")}</div>
+    </section>`;
+}
+
+async function loadProductScope(scope) {
+  // Keep a scoped list out of the complete product-master cache used by pickers.
+  return getViewData(`product_scope_${scope.zero}_${scope.inactive}`, async signal => {
+    const rows = [];
+    for (let offset = 0; ; ) {
+      const result = await pacedReadPage(pageSignal => {
+        let query = supabase.from("products").select("*").order("sku").order("id");
+        if (!scope.zero) query = query.neq("qty", 0);
+        if (!scope.inactive) query = query.or("status.is.null,and(status.not.ilike.*inactive*,status.not.ilike.*deactivated*,status.not.ilike.*discontinued*,status.not.ilike.*void*)");
+        return query.range(offset, offset + 499).abortSignal(pageSignal);
+      }, signal);
+      rows.push(...(result.data || []));
+      const received = (result.data || []).length;
+      if (!received) break;
+      offset += received;
+    }
+    return rows;
+  }, 120000);
 }
 
 function startProductQuickView() {
-  const host = document.createElement("section");
-  host.className = "panel";
-  host.innerHTML = `<div class="toolbar"><input class="searchbox" id="productQuickSearch" placeholder="Search SKU, name, supplier, location" aria-label="Search products"><button id="productQuickMore" hidden>Load more</button></div><p id="productQuickStatus" role="status">Loading products…</p><div id="productQuickRows"></div><p id="productQuickDetails" role="status">Inventory totals, histories, and editing tools are loading…</p>`;
+  const old = $("content").querySelector("[data-products-screen]");
+  const values = Object.fromEntries(["productSearch", "productCategoryFilter", "productWarehouseFilter", "productStatusFilter"].map(id => [id, old ? $(id)?.value || "" : ""]));
+  const host = document.createElement("div");
+  host.dataset.productsScreen = "true";
+  const placeholder = { count: "…", inactive: "…", qty: "…", locations: "…", value: 0, retail: 0, low: "…", out: "…" };
+  host.innerHTML = productScreenHtml(placeholder, "…", "…", "…", true);
   $("content").replaceChildren(host);
+  currentRows = [];
+  for (const [id, value] of Object.entries(values)) $(id).value = value;
+  host.querySelectorAll("button").forEach(button => { button.disabled = true; });
   installProductQuickToolbar(host);
-  const search = host.querySelector("#productQuickSearch");
-  const more = host.querySelector("#productQuickMore");
-  const status = host.querySelector("#productQuickStatus");
-  const rowsHost = host.querySelector("#productQuickRows");
-  let rows = [], request = 0, timer, controller;
   const active = () => host.isConnected && currentView === "products";
-  async function load(reset = false) {
-    if (!active()) return;
-    const version = ++request;
-    controller?.abort();
-    controller = new AbortController();
-    if (reset) { rows = []; rowsHost.innerHTML = ""; }
-    more.hidden = true;
-    status.textContent = "Loading products…";
-    const queryText = search.value.trim();
-    try {
-      let query = supabase.from("products")
-        .select("id,sku,name,source_vendor,category,warehouse,bin_shelf,status")
-        .order("sku").order("id");
-      if (queryText) {
-        const pattern = "%" + queryText.replace(/[\\%_]/g, "\\$&") + "%";
-        const value = JSON.stringify(pattern);
-        query = query.or(["sku", "name", "source_vendor", "category", "warehouse", "bin_shelf"].map(field => `${field}.ilike.${value}`).join(","));
-      }
-      const cachedProducts = viewReadCache.get(String(session?.user?.id || "") + ":products:*");
-      let data, error;
-      if (cachedProducts?.loaded && !viewWritesInProgress) {
-        const all = await cachedProducts.promise;
-        const fields = ["sku", "name", "source_vendor", "category", "warehouse", "bin_shelf"];
-        const matching = all.filter(row => !queryText || fields.some(field => String(row[field] || "").toLowerCase().includes(queryText.toLowerCase())))
-          .sort((a, b) => String(a.sku || "").localeCompare(String(b.sku || "")) || String(a.id || "").localeCompare(String(b.id || "")));
-        data = matching.slice(rows.length, rows.length + 100);
-      } else {
-        ({ data, error } = await query.range(rows.length, rows.length + 99).abortSignal(controller.signal));
-      }
-      if (!active() || version !== request) return;
-      if (error) throw error;
-      rows.push(...(data || []));
-      rowsHost.innerHTML = `<div class="table-wrap"><table><thead><tr>${["SKU", "Name", "Supplier", "Category", "Warehouse", "Bin / Shelf", "Status"].map(label => `<th>${label}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${["sku", "name", "source_vendor", "category", "warehouse", "bin_shelf", "status"].map(key => `<td>${esc(row[key] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-      status.textContent = rows.length ? `${rows.length.toLocaleString()} products shown${queryText ? " matching your search" : ""}.` : "No matching products.";
-      more.textContent = "Load more";
-      more.hidden = (data || []).length < 100;
-    } catch (error) {
-      if (!active() || version !== request) return;
-      status.textContent = `Could not load products: ${error.message || error}`;
-      more.textContent = "Retry";
-      more.hidden = false;
-    }
-  }
-  search.oninput = () => {
-    clearTimeout(timer);
-    ++request;
-    controller?.abort();
-    more.hidden = true;
-    rows = [];
-    rowsHost.innerHTML = "";
-    status.textContent = "Searching…";
-    timer = setTimeout(() => { if (active()) void load(true); }, 250);
+  for (const id of ["productIncludeZero", "productIncludeInactive"]) $(id).onchange = () => {
+    productLoadScope = { zero: $("productIncludeZero").checked, inactive: $("productIncludeInactive").checked };
+    void renderProductsView();
   };
-  more.onclick = () => void load();
+  // Column text entered during loading survives the table's data update.
+  host.querySelectorAll("[data-product-column-filter]").forEach(input => {
+    input.oninput = () => { productColumnFilterState[input.dataset.productColumnFilter] = input.value; };
+  });
   return {
-    active, ready: load(true),
-    finish() { clearTimeout(timer); ++request; controller?.abort(); return search.value; },
-    fail(error) {
-      if (active()) host.querySelector("#productQuickDetails").textContent = `Products can still be searched. Inventory details could not load: ${error.message || error}. Refresh to retry.`;
+    active, ready: Promise.resolve(),
+    finish(stats, openPOs, awaitingMatch, issuableOrders) {
+      const ready = document.createElement("div");
+      ready.innerHTML = productScreenHtml(stats, openPOs, awaitingMatch, issuableOrders);
+      for (const id of ["productStats", "productFlow", "productLoadStatus"]) $(id).innerHTML = ready.querySelector(`#${id}`).innerHTML;
+      for (const id of ["productCategoryFilterList", "productWarehouseFilterList"]) $(id).innerHTML = ready.querySelector(`#${id}`).innerHTML;
+      host.querySelectorAll("button").forEach(button => { button.disabled = false; });
     },
+    fail(error) {
+      if (!active()) return;
+      $("productLoadStatus").textContent = `Could not load inventory: ${error.message || error}. Use Refresh to retry.`;
+      $("productTableHost").innerHTML = productTableHtml([]).replace("No products match the current filters.", "Inventory could not be loaded. Use Refresh to retry.");
+    }
   };
 }
 
@@ -13722,12 +13728,13 @@ async function renderProductsView() {
   currentCfg = tableMap.products;
   $("viewTitle").textContent = "Products";
   $("viewSub").textContent = "Manage SKUs, pricing, locations, reorder points, and batches.";
+  const scope = { ...productLoadScope };
   const quickView = startProductQuickView();
   await quickView.ready;
   if (!quickView.active()) return;
   try {
   const [products, vendors, categories, units, warehouses, productBins, motherPartComponents, purchaseOrders, purchaseReceipts, salesOrders, salesOrderLines, workOrderParts, workOrders, stockMovements, invoices, invoiceLines] = await Promise.all([
-    getViewRows("products"),
+    loadProductScope(scope),
     getViewRows("vendors"),
     getViewRows("categories"),
     getViewRows("units"),
@@ -13761,7 +13768,7 @@ async function renderProductsView() {
     { reserved_qty: Number(row.reserved_qty || 0), issued_qty: Number(row.issued_qty || 0) },
   ]));
   productMeta = {
-    products,
+    products: productMeta.products || [],
     vendors: vendors.map((v) => v.name).filter(Boolean).sort(),
     categories: categories.map((v) => v.name).filter(Boolean).sort(),
     units: units.map((v) => v.name).filter(Boolean).sort(),
@@ -14082,40 +14089,8 @@ async function renderProductsView() {
   const issuableOrders = salesOrders.filter((o) => !["Quotation", "Fulfilled", "Paid", "Cancelled"].includes(o.status)).length;
 
   if (!quickView.active()) return;
-  const pendingSearch = quickView.finish();
+  quickView.finish(stats, openPOs, awaitingMatch, issuableOrders);
   productVisibleLimit = 100;
-  $("content").innerHTML = `
-    <div class="toolbar product-toolbar">
-      <input class="searchbox" id="productSearch" placeholder="Search SKU, name, supplier, location">
-      ${selectHtml("productCategoryFilter", "All categories", productMeta.categories)}
-      ${selectHtml("productWarehouseFilter", "All warehouses", productMeta.warehouses)}
-      ${selectHtml("productStatusFilter", "All statuses", ["Active", "Low", "Out", "Inactive", "Discontinued"])}
-      <button id="addWarehouseBtn">Add warehouse</button>
-      <button id="createMotherPartBtn">Create mother part</button>
-      <button class="primary" id="addProductBtn">Add product</button>
-    </div>
-    <div class="stats">
-      ${stat("Products", stats.count, `${stats.inactive} inactive`)}
-      ${stat("Units On Hand", stats.qty, `Across ${stats.locations} locations`)}
-      ${stat("Inventory Value", money(stats.value), `Potential retail ${money(stats.retail)}`)}
-      ${stat("Needs Attention", stats.low, `${stats.out} out of stock`)}
-    </div>
-    <section class="panel">
-      <div class="panel-head"><div class="panel-title"><strong>Inventory Process Flow</strong><span>Use documents for every stock change so accounting, costing, and history stay clean.</span></div></div>
-      <div class="quick-grid">
-        ${flowCard("purchasing", "1. Buy", "Create PO to vendor", `${openPOs} open POs`)}
-        ${flowCard("purchasing", "2. Receive", "Post goods receipt from PO", "Received stock becomes available")}
-        ${flowCard("accounting", "3. Match & Pay", "Match PO, GR, and vendor invoice", `${awaitingMatch} need review`)}
-        ${flowCard("orders", "4. Issue", "Issue only received goods", `${issuableOrders} orders pending`)}
-      </div>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><div class="panel-title"><strong>Product Master</strong><span>${currentRows.length} items available. Fast view draws ${Math.min(PRODUCT_RENDER_LIMIT, currentRows.length)} rows at a time; search narrows the full list.</span></div><div class="actions"><button id="productColumnsBtn">Columns</button><button id="inventoryCountSheetBtn">Inventory count sheet</button><button id="productMassMarkupBtn">Mass markup %</button><button id="productTemplateBtn">Download product template</button><button id="productUploadBtn">Upload product list</button><button id="productQtyCostTemplateBtn">Download qty/cost template</button><button id="productQtyCostUploadBtn">Upload qty/cost update</button><button id="productsCsvBtn">Excel</button><button onclick="window.print()">PDF / Print</button></div></div>
-      <div class="column-chooser" id="productColumnChooser" hidden>${productColumnChooserHtml()}</div>
-      <div id="productTableHost">${productTableHtml(currentRows)}</div>
-    </section>`;
-
-  $("productSearch").value = pendingSearch;
   document.querySelectorAll("[data-product-tab]").forEach((button) => button.onclick = () => {
     productMasterTab = button.dataset.productTab;
     $("productStatusFilter").value = "";
@@ -14130,7 +14105,16 @@ async function renderProductsView() {
   $("createMotherPartBtn").onclick = openCreateMotherPartModal;
   $("addProductBtn").onclick = () => openProductModal();
   $("productColumnsBtn").onclick = () => $("productColumnChooser").hidden = !$("productColumnChooser").hidden;
-  $("inventoryCountSheetBtn").onclick = openInventoryCountSheet;
+  $("inventoryCountSheetBtn").onclick = async () => {
+    try {
+      const products = await getViewRows("products");
+      if (!quickView.active()) return;
+      productMeta.products = products;
+      const savedRows = currentRows;
+      currentRows = products;
+      try { openInventoryCountSheet(); } finally { currentRows = savedRows; }
+    } catch (error) { alert(error.message || String(error)); }
+  };
   $("productMassMarkupBtn").onclick = openMassMarkupModal;
   $("productTemplateBtn").onclick = downloadProductImportTemplate;
   $("productUploadBtn").onclick = () => $("productFileImport").click();
@@ -14191,7 +14175,10 @@ function filteredProductRows() {
   const warehouse = $("productWarehouseFilter")?.value || "";
   const status = $("productStatusFilter")?.value || "";
   return currentRows.filter((p) => {
-    if (isSelectableProduct(p) !== (productMasterTab === "active")) return false;
+    if ($("productIncludeInactive")) {
+      if (!$("productIncludeInactive").checked && !isSelectableProduct(p)) return false;
+      if (!$("productIncludeZero").checked && Number(p.qty || 0) === 0) return false;
+    } else if (isSelectableProduct(p) !== (productMasterTab === "active")) return false;
     const searchOk = !q || [p.sku, p.name, p.source_vendor, p.category, p.warehouse, p.bin_shelf, p.compatible_with, p.issued_to_work_order].join(" ").toLowerCase().includes(q);
     return searchOk && (!category || p.category === category) && (!warehouse || p.warehouse === warehouse) && (!status || p.status === status);
   });
@@ -14204,7 +14191,7 @@ function openMassMarkupModal() {
   $("modalBody").innerHTML = `
     <div class="form-grid">
       <div class="field"><label>Markup %</label><input id="massMarkupPercent" type="number" step="0.01" min="0" placeholder="Example: 35"></div>
-      <div class="field"><label>Apply to</label><select id="massMarkupScope"><option value="filtered">Current filtered list (${filteredCount.toLocaleString()} products)</option><option value="all">All products (${currentRows.length.toLocaleString()} products)</option></select></div>
+      <div class="field"><label>Apply to</label><select id="massMarkupScope"><option value="filtered">Current filtered list (${filteredCount.toLocaleString()} products)</option><option value="all">All loaded products (${currentRows.length.toLocaleString()} products)</option></select></div>
       <div class="field"><label>Round selling price to</label><select id="massMarkupRounding"><option value="2">Nearest cent</option><option value="0">Whole dollar</option><option value="99">End in .99</option></select></div>
       <div class="field"><label>Products with blank cost</label><select id="massMarkupBlankCost"><option value="skip">Skip blank/zero cost</option><option value="mark-only">Save markup only</option></select></div>
     </div>
