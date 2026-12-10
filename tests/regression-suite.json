@@ -162,5 +162,6 @@
   "document-edit-concurrency",
   "receipt-acceptance-recovery",
   "products-loading-scope",
-  "document-part-order"
+  "document-part-order",
+  "expired-repair-quote"
 ]

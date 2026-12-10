@@ -31632,7 +31632,7 @@ function equipmentRepairQuoteTable(rows) {
     <td>${esc(row.customer_name || "")}</td><td><strong>${esc(row.asset_tag || "")}</strong><br>${esc(row.asset_description || "")}</td><td>${esc(row.operator || "")}</td><td>${esc(row.requested_by || "")}</td>
     <td>${esc(row.scope_of_work || "")}</td><td>${money(row.parts_amount || 0)}</td><td>${money(row.labor_amount || 0)}</td><td>${money(row.other_amount || 0)}</td>
     <td><strong>${money(row.total_amount || 0)}</strong></td><td>${badge(equipmentRepairQuoteEffectiveStatus(row))}</td><td>${esc(row.work_order_no || "")}</td>
-    <td><div class="rowactions"><button class="rowbtn" data-repair-quote-pdf="${esc(row.quote_no)}">PDF</button><button class="rowbtn" data-repair-quote-email="${esc(row.quote_no)}">Email</button>${equipmentRepairQuoteEffectiveStatus(row) === "Pending" ? `<button class="rowbtn primary" data-repair-quote-convert="${esc(row.quote_no)}">Convert to Work Order</button>` : ""}<button class="rowbtn" data-repair-quote-edit="${esc(row.quote_no)}">${equipmentRepairQuoteEffectiveStatus(row) === "Expired" ? "View / Renew" : "Edit"}</button></div></td>
+    <td><div class="rowactions"><button class="rowbtn" data-repair-quote-pdf="${esc(row.quote_no)}">PDF</button><button class="rowbtn" data-repair-quote-email="${esc(row.quote_no)}">Email</button>${["Pending", "Expired"].includes(equipmentRepairQuoteEffectiveStatus(row)) ? `<button class="rowbtn primary" data-repair-quote-convert="${esc(row.quote_no)}">Convert to Work Order</button>` : ""}<button class="rowbtn" data-repair-quote-edit="${esc(row.quote_no)}">${equipmentRepairQuoteEffectiveStatus(row) === "Expired" ? "View / Renew" : "Edit"}</button></div></td>
   </tr>`).join("") : `<tr><td colspan="${heads.length}" class="empty">No ${esc(equipmentRepairQuoteTab)} equipment repair quotes.</td></tr>`}</tbody></table></div>`;
 }
 
@@ -31775,7 +31775,8 @@ async function openEquipmentRepairQuoteModal(row = null, prefill = {}) {
     ${productInput("Other estimated cost", "other_amount", row?.other_amount || 0, "number")}
     <div class="field"><label>Quote total</label><input type="number" data-product-field="total_amount" value="${esc(row?.total_amount || 0)}" readonly></div>
     <div class="field wide"><label>Terms / notes</label><textarea data-product-field="notes">${esc(row?.notes || "Quote is valid through the expiration date shown. Additional work requires approval.")}</textarea></div>
-  </div></section><p class="notice">Pending quotes automatically appear under Expired after the selected Expires on date. Expired quotes remain in history and can be renewed by changing the date and status back to Pending.</p>`;
+  </div></section><p class="notice">Pending quotes automatically appear under Expired after the selected Expires on date. Expired quotes can be reactivated with a new expiration date or converted directly after reviewing the quoted prices.</p>${row && equipmentRepairQuoteEffectiveStatus(row) === "Expired" ? '<div class="actions"><button type="button" id="reactivateRepairQuoteBtn">Reactivate quote</button><span>Sets Pending and extends expiry by 30 days. Review the date, then Save.</span></div>' : ""}`;
+  if ($("reactivateRepairQuoteBtn")) $("reactivateRepairQuoteBtn").onclick = reactivateEquipmentRepairQuoteForm;
   $("modalSave").onclick = saveEquipmentRepairQuoteModal;
   $("modal").style.display = "flex";
   $("addRepairQuotePartRowBtn").onclick = addRepairQuotePartRow;
@@ -31930,6 +31931,15 @@ function parseRepairQuoteIssueRows() {
   }).filter((row) => row.issue || row.work_notes);
 }
 
+function reactivateEquipmentRepairQuoteForm() {
+  const expires = document.querySelector('[data-product-field="expires_on"]');
+  const status = document.querySelector('[data-product-field="status"]');
+  if (!expires || !status) return;
+  expires.value = dateAfterDays(today(), 30);
+  status.value = "Pending";
+  expires.focus();
+}
+
 async function saveEquipmentRepairQuoteModal() {
   const record = collectProductModalFields();
   const asset = resolveAssetLookup(record.asset_lookup);
@@ -32012,14 +32022,17 @@ async function linkRepairQuoteToExistingWorkOrder(quote, workOrder) {
 
 async function convertEquipmentRepairQuote(quoteNo) {
   const quote = currentRows.find((row) => row.quote_no === quoteNo);
-  if (!quote || equipmentRepairQuoteEffectiveStatus(quote) !== "Pending") return alert("Only a pending, unexpired quote can be converted.");
+  if (!quote || !["Pending", "Expired"].includes(equipmentRepairQuoteEffectiveStatus(quote))) return alert("Only a pending or expired quote can be converted.");
+  if (equipmentRepairQuoteEffectiveStatus(quote) === "Expired" && !confirm("Quote " + quote.quote_no + " expired on " + quote.expires_on + ". Convert using its existing quoted prices? Review the quote first if pricing or scope has changed.")) return;
   const workOrders = await getAll("work_orders");
+  const alreadyConverted = workOrders.find(row => row.source_repair_quote_no === quote.quote_no);
+  if (alreadyConverted) return alert("This quote already has work order " + alreadyConverted.wo_no + ". Refresh the quote list to view its latest status.");
   const activeWorkOrders = activeWorkOrdersForRepairQuote(quote, workOrders);
   if (activeWorkOrders.length) {
     const workOrder = activeWorkOrders[0];
-    const linkExisting = confirm(`${quote.asset_tag || quote.outside_fleet_reference || "This equipment"} already has active work order ${workOrder.wo_no} (${workOrder.status || "Open"}).\n\nPress OK to link ${quote.quote_no} to ${workOrder.wo_no}.\n\nPress Cancel to keep the quote Pending. Close or invoice ${workOrder.wo_no} first, then convert the quote again to create a new work order.`);
+    const linkExisting = confirm(`${quote.asset_tag || quote.outside_fleet_reference || "This equipment"} already has active work order ${workOrder.wo_no} (${workOrder.status || "Open"}).\n\nPress OK to link ${quote.quote_no} to ${workOrder.wo_no}.\n\nPress Cancel to leave the quote unchanged. Close or invoice ${workOrder.wo_no} first, then convert the quote again to create a new work order.`);
     if (!linkExisting) {
-      alert(`${quote.quote_no} remains Pending. Close or invoice ${workOrder.wo_no}, then use Convert again to create a new work order.`);
+      alert(`${quote.quote_no} remains unchanged. Close or invoice ${workOrder.wo_no}, then use Convert again to create a new work order.`);
       return;
     }
     try {
