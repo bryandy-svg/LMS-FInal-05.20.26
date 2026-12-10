@@ -21194,7 +21194,7 @@ async function salesDeliveryRows(table, column, values, columns = "*") {
       if ((data || []).length < 500) return rows;
     }
   }));
-  return [...new Map(results.flat().map(row => [row.id, row])).values()];
+  return sortDocumentPartRows([...new Map(results.flat().map(row => [row.id, row])).values()], table);
 }
 
 async function loadSalesDeliveryContext(lines = []) {
@@ -24811,7 +24811,7 @@ async function saveNewWorkOrderModal() {
     let savedParts = [];
     if (record.source_repair_quote_no) {
       const { data, error: savedPartsError } = await supabase.from("work_order_parts").select("*").eq("wo_id", saved.id);
-      if (!savedPartsError) savedParts = data || [];
+      if (!savedPartsError) savedParts = sortDocumentPartRows(data || [], "work_order_parts");
     }
     const visibleWorkOrder = {
       ...saved,
@@ -26754,7 +26754,7 @@ async function workOrderScopedRows(table, column, values, columns = "*") {
       const { data, error } = await supabase.from(table).select(columns).in(column, values).order("id").range(offset, offset + 499).abortSignal(signal);
       if (error) throw error;
       rows.push(...(data || []));
-      if ((data || []).length < 500) return rows;
+      if ((data || []).length < 500) return sortDocumentPartRows(rows, table);
     }
   });
 }
@@ -46471,6 +46471,18 @@ async function deactivateMasterRow(key) {
   loadView(currentView);
 }
 
+function sortDocumentPartRows(rows, table) {
+  if (!["purchase_order_lines", "sales_order_lines", "work_order_parts"].includes(table)) return rows;
+  return [...(rows || [])].sort((a, b) => {
+    const left = a.entry_order == null ? null : Number(a.entry_order);
+    const right = b.entry_order == null ? null : Number(b.entry_order);
+    if (left === null && right !== null) return -1;
+    if (left !== null && right === null) return 1;
+    if (left !== null && right !== null && left !== right) return left - right;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+}
+
 async function getAll(table, { strict = false, signal, columns = "*", beforePage, summaryRead = false } = {}) {
   const pageSize = summaryRead ? 1000 : ["fuel_logs", "trucking_moves"].includes(table) ? 50 : 250;
   const required = strict || ["fuel_logs", "trucking_moves", "products", "product_alternates", "product_cross_references", "work_orders", "purchase_orders", "purchase_order_lines", "goods_receipts"].includes(table);
@@ -46490,7 +46502,7 @@ async function getAll(table, { strict = false, signal, columns = "*", beforePage
     if (!received || (!summaryRead && received < pageSize)) break;
     offset += received;
   }
-  return table === "products" && !summaryRead ? decorateProductsWithLookupAliases(rows, signal) : rows;
+  return table === "products" && !summaryRead ? decorateProductsWithLookupAliases(rows, signal) : sortDocumentPartRows(rows, table);
 }
 
 async function decorateProductsWithLookupAliases(products = [], signal) {
@@ -48123,7 +48135,10 @@ async function readVersionedDocument(table, row) {
   const {data,error}=await supabase.rpc('document_edit',{p_action:'read',p_table:table,p_id:row.id});
   if(error)throw error;
   if(!data?.record || data.revision == null)throw new Error('Could not load a safe edit snapshot. Refresh and reopen the record.');
-  return {row:{...row,...data.record},revision:data.revision};
+  const record = { ...row, ...data.record };
+  const child = { purchase_orders: ['_lines', 'purchase_order_lines'], sales_orders: ['_lines', 'sales_order_lines'], work_orders: ['_parts', 'work_order_parts'] }[table];
+  if (child && Array.isArray(record[child[0]])) record[child[0]] = sortDocumentPartRows(record[child[0]], child[1]);
+  return {row:record,revision:data.revision};
 }
 
 function showDocumentEditConflict(message) {

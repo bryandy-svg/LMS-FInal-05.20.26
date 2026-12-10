@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
 const {functions}=require('../source.cjs');
 const calls=[];
 const c=vm.createContext({supabase:{from(table){const call={table};calls.push(call);return {select(){return this},ilike(column,value){call.column=column;call.value=value;return this},in(column,values){call.column=column;call.values=values;return this},order(){return this},async range(start){call.start=start;if(table==='broken')return {error:new Error('offline')};return {data:table==='large'&&start===0?Array.from({length:500},(_,id)=>({id})):table==='large'?[{id:500}]:[]}}}}}});
-vm.runInContext(functions(['salesDeliveryRows','loadSalesDeliveryContext','salesReservationAvailability']),c);
+vm.runInContext(functions(['sortDocumentPartRows','salesDeliveryRows','loadSalesDeliveryContext','salesReservationAvailability']),c);
 (async()=>{
  assert.equal((await c.salesDeliveryRows('large','sku',['ABC','ABC'])).length,501);
  assert.equal(calls.length,2,'Deduplicate SKUs and fetch every page');
