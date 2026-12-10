@@ -161,5 +161,6 @@
   "sales-order-freight-print",
   "document-edit-concurrency",
   "receipt-acceptance-recovery",
-  "products-loading-scope"
+  "products-loading-scope",
+  "document-part-order"
 ]

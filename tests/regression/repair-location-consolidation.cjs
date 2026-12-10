@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const {source,functions}=require('../source.cjs');
-const c=vm.createContext({});vm.runInContext(functions(['repairLocationMergeOptions']),c);
+const c=vm.createContext({});vm.runInContext(functions(['sortDocumentPartRows','repairLocationMergeOptions']),c);
 const rows=[{jobsite_location:' Job A ',actual_location:'Yard'},{jobsite_location:'Job B',actual_location:'Old'},{jobsite_location:'',actual_location:null}];
 const opts=c.repairLocationMergeOptions(rows,'actual_location',[{name:'Depot'},{name:'Old'}],[{old_key:'old'}]);
 assert.deepEqual(Array.from(opts.sources),['Yard']);assert.deepEqual(Array.from(opts.targets),['Depot','Job A','Job B','Yard']);
@@ -10,13 +10,13 @@ assert.match(source,/data-repair-location-merge=/);assert.match(source,/mergeBut
  const loaded=[],loadAlerts=[];let opened=0,fail=false;
  const dialog={querySelector:()=>({focus(){}}),showModal(){opened++;queueMicrotask(()=>this.oncancel({preventDefault(){}}));},close(){},remove(){}};
  const loaderContext=vm.createContext({queueMicrotask,isBryanOwner:()=>true,esc:String,alert:message=>loadAlerts.push(message),document:{createElement:()=>dialog,body:{appendChild(){}}},canonicalizePartyFields:row=>row,pacedReadPage:async callback=>{if(fail)throw Error('Network unavailable');return callback();},supabase:{from:table=>{loaded.push(table);const query={select(){return query;},order(){return query;},range(){return query;},abortSignal(){return {data:table==='asset_locations'?[{name:'Yard'}]:[]};}};return query;}}});
- vm.runInContext(functions(['getAll','repairLocationMergeOptions','consolidateRepairLocations']),loaderContext);
+ vm.runInContext(functions(['sortDocumentPartRows','getAll','repairLocationMergeOptions','consolidateRepairLocations']),loaderContext);
  const launch={disabled:false};await loaderContext.consolidateRepairLocations('actual_location',[{actual_location:'Yard'}],launch);
  assert.deepEqual(loaded,['asset_locations','jobsite_merges']);assert.equal(opened,1);assert.equal(loadAlerts.length,0);assert.equal(launch.disabled,false);
  fail=true;await loaderContext.consolidateRepairLocations('actual_location',[{actual_location:'Yard'}],launch);assert.equal(opened,1);assert.match(loadAlerts[0],/Network unavailable/);assert.equal(launch.disabled,false);
  const calls=[],alerts=[];let confirms=false,reloads=0,owner=true;
  const context=vm.createContext({isBryanOwner:()=>owner,alert:s=>alerts.push(s),confirm:()=>confirms,console,moduleListPages:new Map(),productMeta:{},currentView:"repairreport",invalidateViewReads(){},loadView:async view=>{assert.equal(view,"repairreport");reloads++;},assert,window:{scrollTo(){}},supabase:{rpc:async(name,args)=>{calls.push({name,args});return {data:{records:2,tables:{work_orders:1,asset_locations:1},merged:args.p_confirm}};}}});
- vm.runInContext(functions(['mergeTruckingReportJobsite']),context);
+ vm.runInContext(functions(['sortDocumentPartRows','mergeTruckingReportJobsite']),context);
  const button={textContent:'Consolidate',disabled:false};
  await context.mergeTruckingReportJobsite('Old','New',button);assert.equal(calls.length,1);assert.equal(calls[0].args.p_confirm,false);assert.equal(reloads,0);
  confirms=true;calls.length=0;await context.mergeTruckingReportJobsite('Old','New',button);assert.deepEqual(calls.map(c=>c.args.p_confirm),[false,true]);assert.equal(reloads,1);assert.equal(button.disabled,false);
