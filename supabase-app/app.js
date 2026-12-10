@@ -12353,7 +12353,7 @@ function checkPrintHtml(row, vendor, invoices, amount, userNotes = "", draftOnly
   const checkNo = printedCheck ? printableCheckNo(rawCheckNo) : "";
   const vendorCode = vendor?.reference || vendor?.vendor_no || "";
   const payeeName = row.vendor || vendor?.name || "";
-  const payeeAddress = [vendor?.address, vendor?.phone ? `Phone: ${vendor.phone}` : ""].filter(Boolean).join("<br>");
+  const payeeAddress = [vendor?.address, vendor?.phone ? `Phone: ${vendor.phone}` : ""].filter(Boolean).map(esc).join("<br>");
   const invoicesText = invoices.map((inv) => inv.invoice_no || inv.reference).filter(Boolean).join(", ");
   const invoiceRows = invoices.map((inv) => `<tr>
     <td>${esc(inv.invoice_no || inv.reference || "")}</td>
@@ -12402,8 +12402,8 @@ function checkPrintHtml(row, vendor, invoices, amount, userNotes = "", draftOnly
     .pay-label{position:absolute;left:.08in;top:.72in;font-size:9px;text-transform:uppercase}
     .payee-name{position:absolute;left:1.18in;right:.3in;top:.66in;border-bottom:1px solid #111;padding-bottom:4px;font-size:13px;font-weight:700;text-transform:uppercase}
     .words{position:absolute;left:.08in;right:.25in;top:1.12in;border-bottom:1px solid #111;padding-bottom:4px;font-size:12px;text-transform:uppercase}
-    .address{position:absolute;left:.08in;bottom:calc(.35in + 1.5cm + .32in);font-size:11px;line-height:1.25;max-width:4.5in;overflow-wrap:anywhere}
-    .memo{position:absolute;left:.08in;bottom:calc(.35in + 1.5cm);font-size:10px;color:#333;max-width:4.6in}
+    .address{position:absolute;left:.08in;top:1.62in;font-size:11px;line-height:1.25;width:4.6in;overflow-wrap:anywhere}
+    .memo{font-size:10px;color:#333}
     .signature{position:absolute;right:.15in;bottom:calc(.35in + 1.5cm);width:2.55in;border-top:1px solid #111;text-align:center;padding-top:4px;font-size:9px;text-transform:uppercase}
     .check-cut{position:absolute;left:0;right:0;top:7.25in;border-top:1px dashed #999}
     .support-page{page-break-before:always;break-before:page}
@@ -12445,8 +12445,7 @@ function checkPrintHtml(row, vendor, invoices, amount, userNotes = "", draftOnly
       <div class="pay-label">Pay to the order of</div>
       <div class="payee-name">${esc(payeeName)}</div>
       <div class="words">Exactly ${esc(amountInWords(amount))}</div>
-      <div class="address"><strong>${esc(payeeName)}</strong>${payeeAddress ? `<br>${payeeAddress}` : ""}</div>
-      <div class="memo">Memo: ${esc(invoicesText ? `Invoices ${invoicesText}` : row.check_run_no || "")}</div>
+      <div class="address"><strong>${esc(payeeName)}</strong>${vendor?.address ? `<br>${esc(vendor.address)}` : ""}<br>${vendor?.phone ? `<span class="payee-phone">Phone: ${esc(vendor.phone)}</span> · ` : ""}<span class="memo">${esc(invoicesText ? `Invoice #: ${invoicesText}` : `Memo: ${row.check_run_no || ""}`)}</span></div>
       <div class="signature">Authorized Signature</div>
     </section>` : ""}
   </div><div class="page support-page">
