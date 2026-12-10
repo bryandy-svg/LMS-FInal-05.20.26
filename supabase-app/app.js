@@ -12314,7 +12314,7 @@ async function printCheckRun(checkRunNo, draftOnly = false) {
   }];
   const amount = Number(row.amount || 0);
   const html = checkPrintHtml(row, vendor, invoices, amount, detail.userNotes, draftOnly);
-  const win = openInAppDocumentWindow(draftOnly ? "Check Draft" : "Check");
+  const win = openInAppDocumentWindow(checkPrintTitle(row, vendor, draftOnly));
   if (!win) return alert("Allow popups to print checks.");
   win.document.write(partNumberWording(html));
   win.document.close();
@@ -12346,6 +12346,13 @@ async function printCheckRun(checkRunNo, draftOnly = false) {
   }
 }
 
+function checkPrintTitle(row, vendor, draftOnly = false) {
+  if (!checkRunUsesPrintedCheck(row.payment_account || row.bank_account, row.payment_mode)) return `Payment Voucher ${row.check_run_no || ""}`;
+  const number = printableCheckNo(row.check_no || "") || row.check_run_no || "Unassigned";
+  const payee = String(row.vendor || vendor?.name || "").trim();
+  return `Check #${number}${payee ? ` - ${payee}` : ""}${draftOnly ? " - Draft" : ""}`;
+}
+
 function checkPrintHtml(row, vendor, invoices, amount, userNotes = "", draftOnly = false) {
   const dateText = formatShortDate(row.payment_date || today());
   const printedCheck = checkRunUsesPrintedCheck(row.payment_account || row.bank_account, row.payment_mode);
@@ -12372,7 +12379,7 @@ function checkPrintHtml(row, vendor, invoices, amount, userNotes = "", draftOnly
     <td>${esc(inv.equipment || "")}</td>
     <td>${esc(shortPartsDescription(inv.parts_description || ""))}</td>
   </tr>`).join("");
-  return `<html><head><title>${printedCheck ? `Check ${esc(checkNo)}` : `Payment Voucher ${esc(row.check_run_no || "")}`}</title><style>
+  return `<html><head><title>${esc(checkPrintTitle(row, vendor, draftOnly))}</title><style>
     @page{size:Letter portrait;margin:0}
     *{box-sizing:border-box}
     body{margin:0;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif;font-size:11px}
