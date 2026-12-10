@@ -36207,7 +36207,7 @@ async function openAssignedDriverTask(ticketNo) {
     <div class="form-grid">
       <label class="field">Origin<input name="origin" value="${esc(row.origin || "")}"></label>
       <label class="field">Destination<input name="destination" value="${esc(row.destination || "")}"></label>
-      <label class="field">Container / Trailer #<input name="container_no" value="${esc(row.container_no || "")}" ${isContainerMoveService(row) ? "required" : ""}></label>
+      <label class="field">Container / Trailer #<textarea name="container_no" rows="3" placeholder="One container number per line, or separated by commas" ${isContainerMoveService(row) ? "required" : ""}>${esc(row.container_no || "")}</textarea></label>
       <label class="field">Seal #<input name="seal_no" value="${esc(row.seal_no || "")}"></label>
       <label class="field">Vessel / Voyage<input name="vessel_voyage" value="${esc(row.vessel_voyage || "")}"></label>
       <label class="field">BL #<input name="bl_no" value="${esc(row.bl_no || "")}"></label>
@@ -39041,7 +39041,7 @@ async function openManualFinalTruckingTicket(existingTicket = null) {
     <label class="field">Project<input class="suggest-input" data-suggest-source="locations" name="project" value="${esc(value("project", value("jobsite")))}" placeholder="Search project or jobsite" autocomplete="off"></label>
     <label class="field">Tipping Fee Multiplier<input name="tipping_fee_multiplier" type="number" min="1" step="1" value="${esc(value("tipping_fee_multiplier") || 1)}"></label>
     <label class="field">Number of Container / Bin Moves<input name="container_move_count" type="number" min="1" step="1" value="${esc(value("container_move_count") || 1)}"><small>Applies to container and roll-off bin service charges only.</small></label>
-    <label class="field">Container / Trailer #<input name="container_no" value="${esc(value("container_no"))}" placeholder="Enter container or trailer number"></label>
+    <label class="field">Container / Trailer #<textarea name="container_no" rows="3" placeholder="Enter all container numbers, one per line or separated by commas">${esc(value("container_no"))}</textarea><small>List every container moved on this ticket. Use Number of Container / Bin Moves to set the charge quantity.</small></label>
     ${truckingTicketMaterialFields(existingTicket || {})}
     <label class="field">Actual Hours<input type="number" name="worked_hours" min="0" step="0.01" value="${esc(value("actual_hours"))}" placeholder="Enter when ticket has no times"></label>
     <label class="field">Rate Used<input name="rate_display" readonly></label>
