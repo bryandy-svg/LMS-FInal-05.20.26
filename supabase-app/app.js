@@ -18667,7 +18667,8 @@ function printPurchaseOrder(poNo, { returnHtml = false, targetWindow = null, pur
     th,td{border-bottom:1px solid #d8dee8;padding:7px;text-align:left;word-break:break-word;font-size:10pt}.description{white-space:pre-line}
     th{font-size:8pt!important;font-weight:800;line-height:1.05;white-space:nowrap;word-break:normal;text-transform:uppercase;color:#1f3145;background:#eef3f6;padding-left:3px;padding-right:3px}
     th:nth-child(1),td:nth-child(1){width:14%;font-size:9px}th:nth-child(2),td:nth-child(2){width:46%;font-size:9px;white-space:pre-wrap}th:nth-child(3),td:nth-child(3){width:11%}th:nth-child(4),td:nth-child(4){width:13%}th:nth-child(5),td:nth-child(5){width:16%}
-    .num{text-align:right}
+    ${internal ? "th:nth-child(1),td:nth-child(1){width:13%}th:nth-child(2),td:nth-child(2){width:30%}th:nth-child(3),td:nth-child(3){width:15%}th:nth-child(4),td:nth-child(4){width:8%}th:nth-child(5),td:nth-child(5){width:16%}th:nth-child(6),td:nth-child(6){width:18%}th{white-space:normal;line-height:1.25}" : ""}
+    .num{text-align:right;white-space:nowrap;word-break:normal}
     .subtotal-row td{border-bottom:0;padding-top:12px;padding-bottom:3px}
     .subtotal-label{font-weight:700;text-align:right}
     .total-row td{border-bottom:2px solid #cfd6df}
