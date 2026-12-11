@@ -15533,7 +15533,7 @@ function purchaseOrderRowHtml(po) {
   const canPay = !terminal && String(po.match_status || "").toLowerCase() === "matched" && String(po.payment_status || "").toLowerCase() !== "paid";
   const landedAp = isLandedCostPayable(po);
   const canClose = !closed && (landedAp || /matched|goods received/i.test(`${po.match_status || ""} ${po.status || ""}`));
-  const documentActions = `<button class="rowbtn" type="button" data-po-pdf="${esc(po.po_no)}">PDF</button><button class="rowbtn" type="button" data-po-email="${esc(po.po_no)}">Email</button>`;
+  const documentActions = `<button class="rowbtn" type="button" data-po-pdf="${esc(po.po_no)}">PDF</button><button class="rowbtn" type="button" data-po-pdf-internal="${esc(po.po_no)}">PDF internal</button><button class="rowbtn" type="button" data-po-email="${esc(po.po_no)}">Email</button>`;
   const workflowActions = closed || terminal || landedAp ? "" : `${fullyReceived ? "" : `<button class="rowbtn" type="button" data-po-gr="${esc(po.po_no)}">GR</button>`}<button class="rowbtn" type="button" data-po-landed="${esc(po.po_no)}">${pendingLandedCost ? "Allocate Landed Cost" : "Landed AP"}</button><button class="rowbtn" type="button" data-po-match="${esc(po.po_no)}">=</button>`;
   const editAction = closed ? "" : `<button class="rowbtn" type="button" data-po-edit="${esc(po.po_no)}">Edit</button>`;
   const reverseReceiptAction = activeReceipts(po).length ? `<button class="rowbtn danger" type="button" data-po-reverse-gr="${esc(po.po_no)}">Reverse GR</button>` : "";
@@ -15993,6 +15993,7 @@ function bindPurchaseRows() {
   });
   document.querySelectorAll("[data-po-reverse]").forEach((b) => b.onclick = () => reversePurchaseOrder(b.dataset.poReverse));
   document.querySelectorAll("[data-po-reverse-gr]").forEach((b) => b.onclick = () => reverseLinkedGoodsReceiptsOnly(b.dataset.poReverseGr));
+  document.querySelectorAll("[data-po-pdf-internal]").forEach((b) => b.onclick = () => printInternalPurchaseOrder(b.dataset.poPdfInternal));
   document.querySelectorAll("[data-po-pdf]").forEach((b) => b.onclick = () => printPurchaseOrder(b.dataset.poPdf));
   document.querySelectorAll("[data-po-email]").forEach((b) => b.onclick = () => emailPurchaseOrder(b.dataset.poEmail));
   document.querySelectorAll("[data-po-gr]").forEach((b) => b.onclick = () => openGoodsReceiptModal(currentRows.find((po) => po.po_no === b.dataset.poGr)));
@@ -18578,7 +18579,23 @@ async function printScopedPurchaseOrder(poNo) {
   } catch (error) { if (win && !win.closed) win.close(); throw error; }
 }
 
-function printPurchaseOrder(poNo, { returnHtml = false, targetWindow = null, purchaseOrder = null } = {}) {
+async function printInternalPurchaseOrder(poNo) {
+  try {
+    const po = resolvePreparedPurchaseOrder(poNo);
+    if (!po) return;
+    const skus = [...new Set((po._lines || []).map(line => line.sku).filter(Boolean))];
+    const products = [];
+    for (let i = 0; i < skus.length; i += 100) {
+      const { data, error } = await supabase.from("products").select("id,sku,bin_shelf").in("sku", skus.slice(i, i + 100));
+      if (error) throw error;
+      products.push(...(data || []));
+    }
+    const lines = (po._lines || []).map(line => ({ ...line, _internal_bin: (products.find(p => p.id === line.product_id) || products.find(p => p.sku === line.sku))?.bin_shelf || "Not recorded" }));
+    return printPurchaseOrder(poNo, { internal: true, purchaseOrder: { ...po, _lines: lines } });
+  } catch (error) { alert("Could not load the latest bin locations: " + (error.message || error)); }
+}
+
+function printPurchaseOrder(poNo, { returnHtml = false, targetWindow = null, purchaseOrder = null, internal = false } = {}) {
   const po = purchaseOrder || resolvePreparedPurchaseOrder(poNo);
   if (!po) return;
   const lines = po._lines || [];
@@ -18612,7 +18629,7 @@ function printPurchaseOrder(poNo, { returnHtml = false, targetWindow = null, pur
   const freightAmount = poFreight(po);
   const documentTotal = poDocumentTotal(po);
   const printLines = lines.map((line) => ({ ...line, vendor_unit_cost: poLineVendorUnitCost(line) }));
-  const pdfName = documentPdfName(po.po_no, po.vendor, /draft/i.test(po.status || ""));
+  const pdfName = documentPdfName(po.po_no + (internal ? " Internal" : ""), po.vendor, /draft/i.test(po.status || ""));
   const html = `<!doctype html><html><head><meta name="lms-pdf-name" content="${esc(pdfName)}"><title>${esc(pdfName)}</title><style>
     @page{size:Letter;margin:.45in}
     *{box-sizing:border-box}
@@ -18648,7 +18665,7 @@ function printPurchaseOrder(poNo, { returnHtml = false, targetWindow = null, pur
     .sig-line{border-bottom:1px solid #cfd6df;height:26px;margin-top:4px}
     .sig-label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:#506178;margin-top:5px}
     @media print{.print-btn,.sig-actions,.sig-save-actions{display:none}.sheet{width:100%;max-width:none;min-height:10.1in}.sig-pad,.saved-signature{border:0;border-bottom:1px solid #0f172a;border-radius:0}}
-  </style></head><body><button class="print-btn" onclick="window.print()">Print / Save PDF</button><main class="sheet" data-signature-table="purchase_orders" data-signature-key-field="po_no" data-signature-key-value="${esc(po.po_no)}"><div class="top"><div><img class="logo-img" src="${esc(logoUrl)}" alt="LMS Imports"><h1>${esc(title)}</h1></div><div class="doc-meta"><strong>${esc(po.po_no)}</strong><br>Date ${esc(formatDisplayDate(po.po_date))}${po.expected_date ? `<br>Expected ${esc(formatDisplayDate(po.expected_date))}` : ""}</div></div><div class="boxes"><div class="box"><strong>Vendor</strong><br>${vendorDetails.map(esc).join("<br>") || "No vendor details on file"}</div><div class="box meta-box">${poDetails.map(([label, value]) => `<div class="meta-line"><span>${esc(label)}</span><span>${esc(value)}</span></div>`).join("")}</div></div><table><thead><tr><th>SKU</th><th>Product Name / Description</th><th class="num">Qty</th><th class="num">Unit Cost</th><th class="num">Amount</th></tr></thead><tbody>${printLines.map((line) => `<tr><td>${esc(line.sku)}</td><td>${esc(line.product_name || "")}${line.wo_no ? `<br><small>WO ${esc(line.wo_no)}</small>` : ""}</td><td class="num">${esc(line.qty)}</td><td class="num">${money(line.vendor_unit_cost)}</td><td class="num">${money(Number(line.qty || 0) * Number(line.vendor_unit_cost || 0))}</td></tr>`).join("")}${freightAmount ? `<tr class="freight-row"><td></td><td><strong>Freight</strong></td><td class="num">1</td><td class="num">${money(freightAmount)}</td><td class="num">${money(freightAmount)}</td></tr>` : ""}<tr class="subtotal-row"><td colspan="4" class="subtotal-label">Parts subtotal</td><td class="num">${money(partsSubtotal)}</td></tr><tr class="total-row"><td colspan="4" class="num total">Vendor PO Total</td><td class="num total">${money(documentTotal)}</td></tr></tbody></table>${po.notes ? `<div class="notes"><strong>Notes</strong><br>${esc(po.notes)}</div>` : ""}${signatureBlockHtml("Vendor acknowledgement", po.signature_data_url || "", { saveButtons: true, customerField: "signature_data_url", customerNameField: "signature_printed_name", customerDateField: "signature_signed_date", customerName: po.signature_printed_name || "", customerDate: po.signature_signed_date || today(), internalField: "internal_signature_data_url", internalNameField: "internal_signature_name", internalRemarksField: "internal_signature_remarks", internalSignature: po.internal_signature_data_url || "", internalName: po.internal_signature_name || "", internalRemarks: po.internal_signature_remarks || "" })}</main>${signatureScriptHtml()}</body></html>`;
+  </style></head><body><button class="print-btn" onclick="window.print()">Print / Save PDF</button><main class="sheet" data-signature-table="purchase_orders" data-signature-key-field="po_no" data-signature-key-value="${esc(po.po_no)}"><div class="top"><div><img class="logo-img" src="${esc(logoUrl)}" alt="LMS Imports"><h1>${esc(title)}${internal ? " — Internal" : ""}</h1></div><div class="doc-meta"><strong>${esc(po.po_no)}</strong><br>Date ${esc(formatDisplayDate(po.po_date))}${po.expected_date ? `<br>Expected ${esc(formatDisplayDate(po.expected_date))}` : ""}</div></div><div class="boxes"><div class="box"><strong>Vendor</strong><br>${vendorDetails.map(esc).join("<br>") || "No vendor details on file"}</div><div class="box meta-box">${poDetails.map(([label, value]) => `<div class="meta-line"><span>${esc(label)}</span><span>${esc(value)}</span></div>`).join("")}</div></div><table><thead><tr><th>SKU</th><th>Product Name / Description</th>${internal ? "<th>Last Bin / Shelf</th>" : ""}<th class="num">Qty</th><th class="num">Unit Cost</th><th class="num">Amount</th></tr></thead><tbody>${printLines.map((line) => `<tr><td>${esc(line.sku)}</td><td>${esc(line.product_name || "")}${line.wo_no ? `<br><small>WO ${esc(line.wo_no)}</small>` : ""}</td>${internal ? `<td>${esc(line._internal_bin || "Not recorded")}</td>` : ""}<td class="num">${esc(line.qty)}</td><td class="num">${money(line.vendor_unit_cost)}</td><td class="num">${money(Number(line.qty || 0) * Number(line.vendor_unit_cost || 0))}</td></tr>`).join("")}${freightAmount ? `<tr class="freight-row"><td></td><td><strong>Freight</strong></td>${internal ? "<td></td>" : ""}<td class="num">1</td><td class="num">${money(freightAmount)}</td><td class="num">${money(freightAmount)}</td></tr>` : ""}<tr class="subtotal-row"><td colspan="${internal ? 5 : 4}" class="subtotal-label">Parts subtotal</td><td class="num">${money(partsSubtotal)}</td></tr><tr class="total-row"><td colspan="${internal ? 5 : 4}" class="num total">Vendor PO Total</td><td class="num total">${money(documentTotal)}</td></tr></tbody></table>${po.notes ? `<div class="notes"><strong>Notes</strong><br>${esc(po.notes)}</div>` : ""}${signatureBlockHtml("Vendor acknowledgement", po.signature_data_url || "", { saveButtons: true, customerField: "signature_data_url", customerNameField: "signature_printed_name", customerDateField: "signature_signed_date", customerName: po.signature_printed_name || "", customerDate: po.signature_signed_date || today(), internalField: "internal_signature_data_url", internalNameField: "internal_signature_name", internalRemarksField: "internal_signature_remarks", internalSignature: po.internal_signature_data_url || "", internalName: po.internal_signature_name || "", internalRemarks: po.internal_signature_remarks || "" })}</main>${signatureScriptHtml()}</body></html>`;
   if (returnHtml) return html;
   const win = targetWindow || openInAppDocumentWindow(pdfName);
   if (!win) {
