@@ -35,3 +35,14 @@ assert.ok(source.indexOf('await validateWorkOrderCostCoverage')<source.indexOf('
 assert.match(functions(['postPurchaseOrderLedger']),/validateScheduleAccrualPosting\(correctionRows\)/);
 assert.ok(functions(['postLandedCostInvoiceLedger']).indexOf('validateScheduleAccrualPosting')<functions(['postLandedCostInvoiceLedger']).indexOf('.delete()'));
 console.log('Shared-PO matching, dated WIP, returned parts, retry and accrual coverage checks passed');
+// GR-6096: dated correction suffix must not be mistaken for a receipt line.
+const correctedReceipt={gr_no:'GR-6096',po_no:'PO-7095'};
+const oldCorrection={account:'Parts Accrual',source:'Goods Receipt Correction',reference:'RC-GR-6096-20260930',description:'GR-6096 confirmed 3 pins',credit:1223.32,debit:0};
+assert.equal(c.balanceSheetScheduleReceiptPo({receipts:[correctedReceipt]},oldCorrection),'PO-7095');
+assert.equal(c.balanceSheetScheduleReceiptPo({receipts:[correctedReceipt]},{...oldCorrection,description:''}),'PO-7095');
+assert.equal(c.balanceSheetScheduleReceiptPo({receipts:[correctedReceipt]},{...oldCorrection,reference:'RC-GR-60960-20260930',description:''}),'');
+assert.equal(c.balanceSheetScheduleReceiptPo({receipts:[correctedReceipt,{gr_no:'GR-6096-1',po_no:'PO-other'}]},{...oldCorrection,reference:'RC-GR-6096-1-20260930',description:''}),'PO-other');
+const correctedLedger=[{account:'Parts Accrual',reference:'GR-6096',source:'Goods Receipt',credit:524.28,debit:0},oldCorrection,{...oldCorrection,reference:'RC-GR-6096-uuid',description:'Dated correction GR-6096',credit:0,debit:1223.32}];
+const apPosting=[{account:'Parts Accrual',reference:'PO-7095',source:'Purchase Order',credit:0,debit:524.28}];
+assert.doesNotThrow(()=>c.assertScheduleAccrualCoverage(correctedLedger,apPosting,[correctedReceipt]));
+assert.throws(()=>c.assertScheduleAccrualCoverage(correctedLedger,[{...apPosting[0],debit:525.28}],[correctedReceipt]),/insufficient/);

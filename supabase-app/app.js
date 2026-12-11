@@ -8523,10 +8523,15 @@ const BALANCE_SHEET_SCHEDULES = [
 ];
 
 function balanceSheetScheduleReceiptPo(data, row) {
-  const text = `${row.reference || ""} ${row.description || ""}`;
-  const grNo = text.match(/\bGR-\d+(?:-\d+)?\b/i)?.[0] || "";
-  if (!grNo) return "";
-  const receipt = (data.receipts || []).find((item) => String(item.gr_no || "").trim().toLowerCase() === grNo.toLowerCase());
+  const text = String(row.reference || "") + " " + String(row.description || "");
+  const candidates = [...text.matchAll(/\bGR-\d+(?:-\d+)?\b/gi)].map(match => match[0].toLowerCase());
+  const receipts = data.receipts || [];
+  let receipt = candidates.map(grNo => receipts.find(item => String(item.gr_no || "").trim().toLowerCase() === grNo)).find(Boolean);
+  if (!receipt && /goods receipt correction/i.test(row.source || "")) {
+    const reference = String(row.reference || "").toLowerCase();
+    receipt = receipts.filter(item => item.gr_no && reference.startsWith("rc-" + String(item.gr_no).toLowerCase() + "-"))
+      .sort((a,b) => String(b.gr_no).length - String(a.gr_no).length)[0];
+  }
   return String(receipt?.po_no || "").trim();
 }
 
