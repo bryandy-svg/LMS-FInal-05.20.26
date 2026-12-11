@@ -7709,8 +7709,9 @@ function accountsPayableRows(data) {
       && !/reversed|void/i.test(row.status || "")
       && (!receiptGroup || normalizeCheckRunDocumentKey(row.invoice_no) === normalizeCheckRunDocumentKey(ap.invoice_no))
     ).map((row) => row.posting_date || row.entry_date)).sort().join(", ");
-    const writtenOff = (data.allGl || data.gl || []).filter((row) => row.reference === po.po_no && /ap write-off/i.test(row.source || "") && !/reverse|void/i.test(row.status || "")).reduce((sum, row) => /accounts payable/i.test(row.account || "") ? sum + Number(row.debit || 0) - Number(row.credit || 0) : sum, 0);
-    const fullyPaid = /paid/i.test(`${po.payment_status || ""} ${po.status || ""}`);
+    const writtenOff = (data.allGl || data.gl || []).filter((row) => row.reference === po.po_no && /ap write-off/i.test(row.source || "") && !/reverse|void/i.test(row.status || "") && (!receiptGroup || normalizeCheckRunDocumentKey(row.invoice_no) === normalizeCheckRunDocumentKey(ap.invoice_no))).reduce((sum, row) => /accounts payable/i.test(row.account || "") ? sum + Number(row.debit || 0) - Number(row.credit || 0) : sum, 0);
+    // A PO header can be Paid for an earlier receipt invoice. Settle each split invoice independently.
+    const fullyPaid = !receiptGroup && /paid/i.test(`${po.payment_status || ""} ${po.status || ""}`);
     const rawBalance = fullyPaid ? 0 : roundCurrency(ap.invoice_amount) - Math.max(0, roundCurrency(writtenOff));
     const balance = Math.abs(rawBalance) <= 0.0050001 ? 0 : Math.max(0, roundCurrency(rawBalance));
     const writeOffStatus = balance <= 0.005 && writtenOff > 0 ? "Written Off" : isBeginningAp ? "Beginning AP" : isManualJournalAp ? "Manual Journal AP" : isLandedAp ? "Landed Cost AP" : apPosted ? "AP Posted" : receiptGroup ? "Partially Received" : ap.status;
@@ -11576,7 +11577,7 @@ function checkRunEligiblePayables(data) {
     const poKey = normalizeCheckRunDocumentKey(row.po_no || row.reference);
     const invoiceKey = normalizeCheckRunDocumentKey(row.invoice_no);
     const vendorInvoiceKey = `${normalizeCheckRunDocumentKey(row.vendor)}|${invoiceKey}`;
-    const alreadyAssigned = (poKey && assigned.poNumbers.has(poKey))
+    const alreadyAssigned = (!row.partial_receipt && poKey && assigned.poNumbers.has(poKey))
       || (invoiceKey && assigned.vendorInvoices.has(vendorInvoiceKey));
     return Math.abs(Number(row.balance || 0)) > 0.005 && row.ap_posted && !row.paid && /matched/i.test(row.match || "") && (/ready/i.test(row.payment || "") || row.unapplied_vendor_credit) && !/paid/i.test(row.payment || row.status || "") && !alreadyAssigned;
   }).map((row) => {
@@ -11684,9 +11685,13 @@ function checkRunOptionalDisplay(value) {
   return /^(?:n\/?a|not applicable|none|null)$/i.test(text) ? "" : text;
 }
 
+function checkRunPayableSelectionKey(row) {
+  return JSON.stringify([row.vendor || "", row.po_no || row.reference || "", row.invoice_no || "", row.receipt_group_key || ""]);
+}
+
 function checkRunPayablesTable(rows) {
   const heads = ["Include", "Vendor", "Invoice #", "Invoice Date", "Amount", "Work Order #", "PO #", "Jobsite", "Equipment", "Description of Parts", "Match", "Payment"];
-  return `<div class="table-wrap check-run-payables-scroll"><table class="check-run-payables-table"><thead><tr>${heads.map((h, index) => `<th>${index === 0 ? '<label class="select-all-label"><input type="checkbox" data-check-payable-all checked title="Select or clear all visible payables"> <span>Include</span></label>' : esc(h)}</th>`).join("")}</tr><tr>${heads.map((h, i) => i ? `<th><input class="column-filter" data-col="${i}" placeholder="Filter ${esc(h)}"></th>` : "<th></th>").join("")}</tr></thead><tbody>${rows.length ? rows.map((r) => `<tr><td><input type="checkbox" data-check-payable="${esc(r.po_no)}" checked></td><td>${esc(r.vendor)}</td><td>${esc(r.invoice_no)}</td><td>${esc(formatDisplayDate(r.invoice_date))}</td><td>${money(r.amount)}</td><td>${esc(checkRunOptionalDisplay(r.wo_no))}</td><td>${esc(r.po_no)}</td><td>${esc(checkRunOptionalDisplay(r.jobsite))}</td><td>${esc(checkRunOptionalDisplay(r.equipment))}</td><td>${esc(checkRunOptionalDisplay(r.parts_description))}</td><td>${badge(r.match)}</td><td>${badge(r.payment)}</td></tr>`).join("") : `<tr><td colspan="${heads.length}" class="empty">No matched payables ready for check run.</td></tr>`}</tbody></table></div>`;
+  return `<div class="table-wrap check-run-payables-scroll"><table class="check-run-payables-table"><thead><tr>${heads.map((h, index) => `<th>${index === 0 ? '<label class="select-all-label"><input type="checkbox" data-check-payable-all checked title="Select or clear all visible payables"> <span>Include</span></label>' : esc(h)}</th>`).join("")}</tr><tr>${heads.map((h, i) => i ? `<th><input class="column-filter" data-col="${i}" placeholder="Filter ${esc(h)}"></th>` : "<th></th>").join("")}</tr></thead><tbody>${rows.length ? rows.map((r) => `<tr><td><input type="checkbox" data-check-payable="${esc(checkRunPayableSelectionKey(r))}" checked></td><td>${esc(r.vendor)}</td><td>${esc(r.invoice_no)}</td><td>${esc(formatDisplayDate(r.invoice_date))}</td><td>${money(r.amount)}</td><td>${esc(checkRunOptionalDisplay(r.wo_no))}</td><td>${esc(r.po_no)}</td><td>${esc(checkRunOptionalDisplay(r.jobsite))}</td><td>${esc(checkRunOptionalDisplay(r.equipment))}</td><td>${esc(checkRunOptionalDisplay(r.parts_description))}</td><td>${badge(r.match)}</td><td>${badge(r.payment)}</td></tr>`).join("") : `<tr><td colspan="${heads.length}" class="empty">No matched payables ready for check run.</td></tr>`}</tbody></table></div>`;
 }
 
 function bindCheckRunPayableSelectAll(root = document) {
@@ -11748,7 +11753,7 @@ async function openAddToCheckRunModal(data, checkRunNo) {
 }
 
 async function saveAdditionalCheckRunPayables(data, run, payables) {
-  const selected = payables.filter((row) => $("modal").querySelector(`[data-check-payable="${CSS.escape(row.po_no)}"]`)?.checked);
+  const selected = payables.filter((row) => $("modal").querySelector(`[data-check-payable="${CSS.escape(checkRunPayableSelectionKey(row))}"]`)?.checked);
   if (!selected.length) return alert("Select at least one payable.");
   const { data: current, error } = await supabase.from("check_runs").select("*").eq("check_run_no", run.check_run_no).maybeSingle();
   if (error) return alert(error.message);
@@ -11865,7 +11870,7 @@ async function saveCheckRunModal(data, payables) {
     return;
   }
   if (!usesPrintedCheck) record.check_no = "";
-  const selected = payables.filter((row) => $("modal").querySelector(`[data-check-payable="${CSS.escape(row.po_no)}"]`)?.checked);
+  const selected = payables.filter((row) => $("modal").querySelector(`[data-check-payable="${CSS.escape(checkRunPayableSelectionKey(row))}"]`)?.checked);
   if (!selected.length) {
     alert("Select at least one payable.");
     return;
