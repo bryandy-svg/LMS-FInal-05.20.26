@@ -4620,6 +4620,10 @@ function renderNav() {
     group.ontoggle = () => localStorage.setItem(key, group.open ? "1" : "0");
   });
   initializeSidebarFlyouts();
+  window.removeEventListener("resize", positionSystemSearchResults);
+  window.removeEventListener("scroll", positionSystemSearchResults, true);
+  window.addEventListener("resize", positionSystemSearchResults);
+  window.addEventListener("scroll", positionSystemSearchResults, true);
   $("moduleSearch").oninput = scheduleSystemSearch;
   $("moduleSearch").onfocus = () => {
     if ($("moduleSearch").value.trim()) scheduleSystemSearch();
@@ -4683,6 +4687,18 @@ function navGroupStorageKey(group) {
   return `lms.navGroup.v2:${identity}:${group || "Other"}`;
 }
 
+function positionSystemSearchResults() {
+  const input = $("moduleSearch"), host = $("systemSearchResults");
+  if (!input || !host || host.hidden) return;
+  const rect = input.getBoundingClientRect();
+  const top = Math.max(8, rect.bottom + 10);
+  host.style.top = top + "px";
+  host.style.bottom = "auto";
+  host.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 280)) + "px";
+  host.style.width = Math.min(1000, window.innerWidth - 16) + "px";
+  host.style.maxHeight = Math.max(0, window.innerHeight - top - 12) + "px";
+}
+
 function closeSystemSearchResults() {
   const host = $("systemSearchResults");
   if (host) host.hidden = true;
@@ -4732,6 +4748,7 @@ async function runSystemSearch() {
   systemSearchResultMap.clear();
   if (!query) return closeSystemSearchResults();
   host.hidden = false;
+  positionSystemSearchResults();
   host.innerHTML = `<div class="system-search-state">${query.length < 2 ? "Type at least 2 characters." : "Searching the system…"}</div>`;
   if (query.length < 2) return;
   const allowed = accessibleNavigationIds();
