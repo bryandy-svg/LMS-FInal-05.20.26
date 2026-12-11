@@ -1421,7 +1421,7 @@ body.popup-moving, body.popup-moving * { cursor: move !important; user-select: n
 body.resizing-table-column { cursor: col-resize !important; user-select: none !important; }
 body.resizing-table-column * { cursor: col-resize !important; }
 .gr-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; padding-bottom: 4px; scrollbar-gutter: stable; }
-.gr-line-table { width: 1900px; min-width: 1900px; table-layout: fixed; }
+.gr-line-table { width: 2600px; min-width: 2600px; table-layout: fixed; }
 .gr-line-table th, .gr-line-table td { padding: 9px 10px; vertical-align: middle; }
 .gr-line-table th { white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: normal; }
 .gr-line-table th:nth-child(1), .gr-line-table td:nth-child(1) { width: 76px; }
@@ -1438,6 +1438,8 @@ body.resizing-table-column * { cursor: col-resize !important; }
 .gr-line-table th:nth-child(12), .gr-line-table td:nth-child(12) { width: 150px; }
 .gr-line-table th:nth-child(13), .gr-line-table td:nth-child(13) { width: 165px; }
 .gr-line-table th:nth-child(14), .gr-line-table td:nth-child(14) { width: 145px; }
+/* Appended cost columns need their own space, including on blanket receipts. */
+.gr-line-table th[data-gr-cost-heading], .gr-line-table td[data-gr-cost-cell] { width: 180px; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
 .gr-line-table input { width: 100%; min-width: 0; padding: 9px; }
 .gr-line-table .tight input { width: auto; }
 .gr-scroll-help { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 7px; color: var(--muted); font-size: 12px; }
