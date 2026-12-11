@@ -3638,3 +3638,6 @@ body.trucking-requestor-mode #fullTourBtn {
 .trucking-compact-table .truck-filter-row th { padding: 4px; }
 .trucking-compact-table .truck-visible-export-bar { padding: 5px 8px; }
 .trucking-compact-table .row-action-menu summary { padding: 6px 8px; font-size: 12px; }
+/* Raise the sticky owning cell as well as its menu above neighboring rows. */
+table tbody td:has(.row-action-menu[open]) { z-index: 46; }
+.purchase-order-table .purchase-order-action-cell:has(.row-action-menu[open]) { z-index: 46; }
