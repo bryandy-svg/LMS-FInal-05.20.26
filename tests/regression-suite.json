@@ -163,5 +163,6 @@
   "receipt-acceptance-recovery",
   "products-loading-scope",
   "document-part-order",
-  "expired-repair-quote"
+  "expired-repair-quote",
+  "ap-multiple-invoice-payments"
 ]
