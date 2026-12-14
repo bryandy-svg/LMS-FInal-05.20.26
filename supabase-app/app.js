@@ -36035,7 +36035,7 @@ function truckingMoveTable(rows) {
     multiFilters: true,
     labels: ["Ticket #", "Date", "Customer", "Project", "Jobsite", "Driver", "Helper Driver", "Trip Type", "Service", "Equipment Requested", "Equipment Used", "Origin", "Destination", "Container #", "Start", "End", "Original Charge", "Discount %", "Discount Amount", "Amount to Bill", "Status"],
     format: { amount: (value) => money(value || 0), discount_percent: (value, row) => `${truckingDiscountPercent(row).toFixed(2)}%`, discount_amount: (value) => money(value || 0), amount_to_bill: (_value, row) => money(truckingAmountToBill(row)), status: (value) => badge(value || "Scheduled") },
-    actions: (row) => `<button type="button" data-trucking-move-action="pdf" data-ticket-no="${esc(row.ticket_no)}">PDF</button><button type="button" data-trucking-move-action="edit" data-ticket-no="${esc(row.ticket_no)}">Edit</button>${!["Cancelled", "Finalized"].includes(row.status || "") ? `<button type="button" class="danger" data-trucking-move-action="cancel" data-ticket-no="${esc(row.ticket_no)}">Cancel</button>` : ""}`,
+    actions: (row) => `<button type="button" data-trucking-move-action="pdf" data-ticket-no="${esc(row.ticket_no)}">PDF</button><button type="button" data-trucking-move-action="edit" data-ticket-no="${esc(row.ticket_no)}">Edit</button>${row.status === "Scheduled" && row.request_no && !isTruckingDriverUser() ? `<button type="button" data-trucking-move-action="undispatch" data-ticket-no="${esc(row.ticket_no)}">Undispatch</button>` : ""}${!["Cancelled", "Finalized"].includes(row.status || "") ? `<button type="button" class="danger" data-trucking-move-action="cancel" data-ticket-no="${esc(row.ticket_no)}">Cancel</button>` : ""}`,
   });
 }
 
@@ -36053,6 +36053,14 @@ function bindTruckingMoveActions(host) {
     try {
       if (action === "pdf") await printTruckingTicket(ticketNo);
       else if (action === "edit") await openTruckingMoveForm(ticketNo);
+      else if (action === "undispatch") {
+        if (!confirm("Undispatch " + ticketNo + "? Its line will return to Move Requests → Unscheduled. The old ticket will remain in Cancelled history.")) return;
+        const { data, error } = await supabase.rpc("undispatch_move", { p_ticket: ticketNo });
+        if (error) throw error;
+        productMeta.truckingLoaded = false;
+        await renderTruckingSchedulerView();
+        alert(data + " is available in Move Requests → Unscheduled.");
+      }
       else if (action === "cancel") await cancelTruckingMove(ticketNo);
     } catch (error) {
       alert(error?.message || `Could not ${action || "open"} ticket ${ticketNo}.`);
