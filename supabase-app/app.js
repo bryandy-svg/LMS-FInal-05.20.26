@@ -23134,7 +23134,7 @@ function workOrderAssetDetails(wo = {}) {
   const owned = (productMeta.assets || []).find((asset) => [asset.asset_tag, asset.vin_serial, asset.plate].some((value) => String(value || "").trim().toLowerCase() === key));
   if (owned) return { serial: owned.vin_serial || "", plate: owned.plate || "", name: owned.name || "", operator: owned.assigned_operator || "" };
   const outside = (productMeta.outsideFleet || []).find((asset) => [asset.reference, asset.vin, asset.plate].some((value) => String(value || "").trim().toLowerCase() === key));
-  return outside ? { serial: outside.vin || "", plate: outside.plate || "", name: outside.description || [outside.make, outside.model].filter(Boolean).join(" "), operator: outside.operator || outside.assigned_operator || "" } : { serial: "", plate: "", name: "", operator: "" };
+  return outside ? { serial: outside.vin || "", plate: outside.plate || "", name: String(outside.name || "").trim() || outside.description || [outside.make, outside.model].filter(Boolean).join(" "), operator: outside.operator || outside.assigned_operator || "" } : { serial: "", plate: "", name: "", operator: "" };
 }
 
 function workOrderAssetDetailsFromLists(wo = {}, assets = [], outsideFleet = []) {
@@ -23143,7 +23143,7 @@ function workOrderAssetDetailsFromLists(wo = {}, assets = [], outsideFleet = [])
   if (owned) return { serial: owned.vin_serial || owned.serial_no || owned.vin || "", plate: owned.plate || "", name: owned.name || owned.description || "", operator: owned.assigned_operator || "" };
   const outside = (outsideFleet || []).find((asset) => [asset.reference, asset.vin, asset.plate].some((value) => String(value || "").trim().toLowerCase() === key));
   return outside
-    ? { serial: outside.vin || outside.vin_serial || outside.serial_no || "", plate: outside.plate || "", name: outside.description || [outside.make, outside.model].filter(Boolean).join(" "), operator: outside.operator || outside.assigned_operator || "" }
+    ? { serial: outside.vin || outside.vin_serial || outside.serial_no || "", plate: outside.plate || "", name: String(outside.name || "").trim() || outside.description || [outside.make, outside.model].filter(Boolean).join(" "), operator: outside.operator || outside.assigned_operator || "" }
     : { serial: "", plate: "", name: "", operator: "" };
 }
 
@@ -28990,7 +28990,7 @@ function workOrderWhatsAppText(wo = {}) {
   const lines = [text(wo.wo_no), "PO # " + (text(wo.customer_po) || "—"), "Requested by: " + (text(wo.requested_by) || "—"), "Jobsite: " + (text(wo.jobsite_location) || "—"), "Actual Location of equipment: " + (text(wo.actual_location) || "—"), "Tech: " + (techs.join(", ") || "—"), "Issue: " + (issues.join("; ") || text(wo.description) || "—"), "", "Work Done"];
   const asset = wo._draftAsset || {};
   const equipment = wo._reportEquipment || {};
-  lines.splice(1, 0, "Asset #: " + (text(wo.asset_tag) || "—"), "Equipment: " + (text(asset.name) || "—"), "Make / Model: " + ([equipment.make, equipment.model].map(text).filter(Boolean).join(" / ") || "—"), "Serial / VIN: " + (text(asset.serial) || "—"), "Plate #: " + (text(asset.plate) || "—"), "");
+  lines.splice(1, 0, "Asset #: " + (text(wo.asset_tag) || "—"), "Equipment: " + (text(equipment.name) || text(asset.name) || text(equipment.description) || "—"), "Make / Model: " + ([equipment.make, equipment.model].map(text).filter(Boolean).join(" / ") || "—"), "Serial / VIN: " + (text(asset.serial) || "—"), "Plate #: " + (text(asset.plate) || "—"), "");
   const groups = new Map();
   [...labor].sort((a,b) => String(a.clock_in || "").localeCompare(String(b.clock_in || ""))).forEach(row => {
     if (isHelperLabor(row) || !text(row.work_done)) return;
