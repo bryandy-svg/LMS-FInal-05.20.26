@@ -15,3 +15,9 @@ assert.match(c.workOrderWhatsAppText({_issues:[{assigned_mechanic:'Assigned Tech
 const transferred=c.workOrderWhatsAppText({opening_mechanic:'Original Tech',assigned_mechanic:'New Tech',_labor:[{mechanic:'Original Tech',clock_in:'2026-10-20T00:00:00Z',work_done:'Earlier repair'}]});
 assert.match(transferred,/^Tech: New Tech$/m);assert.doesNotMatch(transferred,/^Tech: Original Tech$/m);assert.match(transferred,/Original Tech: Earlier repair/,'Historical work retains the actual mechanic');
 assert.match(c.workOrderWhatsAppText({opening_mechanic:'Original Tech',assigned_mechanic:'  '}),/^Tech: Original Tech$/m);
+vm.runInContext(functions(['workOrderAssetDetailsFromLists']),c);
+const unit={reference:'PFM-EX13',name:'2026 Sany SY155W Wheeled Excavator',make:'Sany',model:'SY155W',vin:'SYK11015AT5W01707'};
+const draft=c.workOrderAssetDetailsFromLists({asset_tag:unit.reference},[],[unit]);
+assert.equal(draft.name,unit.name);
+const copied=c.workOrderWhatsAppText({wo_no:'W100274',asset_tag:unit.reference,_draftAsset:draft,_reportEquipment:unit});
+assert.match(copied,/Equipment: 2026 Sany SY155W Wheeled Excavator\nMake \/ Model: Sany \/ SY155W\nSerial \/ VIN: SYK11015AT5W01707/);
