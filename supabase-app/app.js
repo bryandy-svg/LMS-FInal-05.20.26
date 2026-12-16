@@ -38758,6 +38758,11 @@ function openRepairLocationReport(title, rows, field, label, formats = {}) {
   })+'</section>';
 }
 
+function repairReportDescription(wo, issues) {
+  const descriptions = issues.map(row => String(row.issue || "").trim()).filter(Boolean);
+  return [...new Set(descriptions)].join("; ") || String(wo.description || "").trim();
+}
+
 async function renderRepairReportView() {
   $("viewTitle").textContent = "Repair Reports";
   $("viewSub").textContent = "Repair volume, turnaround, parts, labor, income, operational cost, and gross profit. Reporting only; no accounting entries.";
@@ -38869,7 +38874,7 @@ async function renderRepairReportView() {
       const reportIssues = issuesByWo.get(String(wo.id || "")) || [];
       const issueDetails = [...new Set([wo.description, ...reportIssues.map(row => row.issue)].map(value => String(value || "").trim()).filter(Boolean))].join("\n");
       const reportMechanics = [...new Set([wo.opening_mechanic, ...reportIssues.map(row => row.assigned_mechanic), ...woLabor.map(row => row.mechanic)].map(value => String(value || "").trim()).filter(Boolean))].join(", ");
-      return { requested_by: wo.requested_by, customer_po: wo.customer_po, issue_details: issueDetails, report_mechanics: reportMechanics, id: wo.id, date: wo.wo_date, wo_no: wo.wo_no, asset_tag: wo.asset_tag || asset.asset_tag, asset_type: assetType, asset_group: assetGroup, asset_description: [asset.year, asset.make, asset.model, asset.name].filter(Boolean).join(" "), customer: wo.bill_to_customer || "Internal / LMS Imports", jobsite: wo.jobsite_location, actual_location: wo.actual_location, priority: wo.priority, work_type: wo.work_type, description: wo.description, status: wo.status, invoice_no: wo.invoice_no || invoiceMeta.invoice_no, issues: (issuesByWo.get(String(wo.id || "")) || []).length, mechanics: [...new Set(woLabor.map((row) => row.mechanic).filter(Boolean))].join(", "), labor_hours: laborHoursTotal, parts_cost: partsCost, labor_cost: laborCostTotal, operational_cost: operationalCost, billing_value: partsBilling + laborBilling, income_to_date: workOrderDraftIncome(wo, woParts, woLabor), freight, income, profit: income - operationalCost, margin: income ? (income - operationalCost) / income * 100 : 0, turnaround_days: daysBetween(wo.wo_date, closeDate), open_age_days: isOpen ? daysBetween(wo.wo_date, today) : 0, is_open: isOpen, voided: Boolean(wo.voided_at || wo.void_date || /void|cancel/i.test(wo.status || "")) };
+      return { requested_by: wo.requested_by, customer_po: wo.customer_po, issue_details: issueDetails, report_mechanics: reportMechanics, id: wo.id, date: wo.wo_date, wo_no: wo.wo_no, asset_tag: wo.asset_tag || asset.asset_tag, asset_type: assetType, asset_group: assetGroup, asset_description: [asset.year, asset.make, asset.model, asset.name].filter(Boolean).join(" "), customer: wo.bill_to_customer || "Internal / LMS Imports", jobsite: wo.jobsite_location, actual_location: wo.actual_location, priority: wo.priority, work_type: wo.work_type, description: repairReportDescription(wo, reportIssues), status: wo.status, invoice_no: wo.invoice_no || invoiceMeta.invoice_no, issues: (issuesByWo.get(String(wo.id || "")) || []).length, mechanics: [...new Set(woLabor.map((row) => row.mechanic).filter(Boolean))].join(", "), labor_hours: laborHoursTotal, parts_cost: partsCost, labor_cost: laborCostTotal, operational_cost: operationalCost, billing_value: partsBilling + laborBilling, income_to_date: workOrderDraftIncome(wo, woParts, woLabor), freight, income, profit: income - operationalCost, margin: income ? (income - operationalCost) / income * 100 : 0, turnaround_days: daysBetween(wo.wo_date, closeDate), open_age_days: isOpen ? daysBetween(wo.wo_date, today) : 0, is_open: isOpen, voided: Boolean(wo.voided_at || wo.void_date || /void|cancel/i.test(wo.status || "")) };
     });
     const matchesCommonRepairFilters = (row) => (!customerFilter || row.customer === customerFilter)
       && (!search || Object.values(row).some((value) => String(value || "").toLowerCase().includes(search)));
