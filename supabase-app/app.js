@@ -16129,6 +16129,7 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
       <div class="field"><label>Work Order destination</label><input class="suggest-input" data-suggest-source="work_orders" data-product-field="ap_support_wo_no" value="${esc(po?.ap_support_wo_no ? workOrderOptionLabel((productMeta.workOrders || []).find((wo) => wo.wo_no === po.ap_support_wo_no) || { wo_no: po.ap_support_wo_no }) : "")}" placeholder="Type WO, asset, customer, or status" autocomplete="off" inputmode="search"><small>Required only when Purchase Purpose is Work Order.</small></div>
       ${shopIssuancePoFields(shopIssuanceDetail)}
       ${productInput("Expected", "expected_date", po?.expected_date || "", "date")}
+      <div class="field"><label for="poBackorderDays">Backorder Days</label><input id="poBackorderDays" type="number" min="0" max="3650" step="1" data-product-field="backorder_days" value="${esc(po?.backorder_days ?? "")}"><small id="poPartsEta"></small></div>
       ${productSelect("PO type", "po_type", ["Standard", "Blanket"], po?.po_type || "Standard")}
       ${productInput("Blanket spending limit", "spending_limit", po?.spending_limit ?? "", "number")}
       ${productSelect("Payment terms", "payment_terms", productMeta.terms || [], po?.payment_terms || "Net 30", "New terms")}
@@ -16159,6 +16160,15 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
   $("modalCancel").textContent = "Cancel";
   $("modalCancel").onclick = () => closeModal();
   $("modalSave").onclick = savePurchaseOrderModal;
+  const daysInput = $("poBackorderDays");
+  const orderDate = modalBody.querySelector('[data-product-field="po_date"]');
+  const expected = modalBody.querySelector('[data-product-field="expected_date"]');
+  const previewEta = () => {
+    const eta = repairPartsEta({po_date:orderDate.value,backorder_days:daysInput.value,expected_date:expected.value});
+    $("poPartsEta").textContent = "Parts ETA " + (eta ? formatDisplayDate(eta) : "pending") + " · Calendar days from PO date. Leave blank to use Expected.";
+  };
+  [daysInput,orderDate,expected].forEach(input => input.addEventListener("input",previewEta));
+  previewEta();
   $("modalBody").querySelector('[data-product-field="vendor"]').required = true;
   const syncFreightInvoiceField = () => {
     const separate = $("poFreightSeparateInvoice").checked;
@@ -16813,6 +16823,7 @@ async function savePurchaseOrderModal(options = {}) {
 async function performPurchaseOrderSave({ receiveAfterSave = false, closeBlanketAfterSave = false, salesOrderAfterSave = false, keepOpen = false, printAfterSave = false } = {}) {
   const record = {};
   document.querySelectorAll("[data-product-field]").forEach((el) => record[el.dataset.productField] = el.value || null);
+  if (record.backorder_days != null && (!/^\d+$/.test(record.backorder_days) || Number(record.backorder_days)>3650)) return alert("Enter 0 to 3650 whole calendar days or leave Backorder Days blank.");
   const separateFreightInvoice = $("poFreightSeparateInvoice")?.checked;
   const freightInvoiceNumber = String($("poFreightInvoiceNumber")?.value || "").trim();
   if (separateFreightInvoice && !freightInvoiceNumber) {
@@ -38758,6 +38769,41 @@ function openRepairLocationReport(title, rows, field, label, formats = {}) {
   })+'</section>';
 }
 
+function repairPartsEta(po) {
+  if (po.backorder_days == null || po.backorder_days === "") return po.expected_date || "";
+  const date = Date.parse(po.po_date);
+  const days = Number(po.backorder_days);
+  return Number.isFinite(date) && Number.isInteger(days) && days >= 0 && days <= 3650
+    ? new Date(date + days * 86400000).toISOString().slice(0,10) : "";
+}
+
+function repairPartsOrders(orders, lines, receipts) {
+  const byId = new Map(orders.filter(po => /^(issued|partially received)$/i.test(po.status)).map(po => [po.id,{...po,_lines:[],_receipts:[]}]));
+  lines.forEach(line => byId.get(line.po_id)?._lines.push(line));
+  receipts.forEach(row => byId.get(row.po_id)?._receipts.push(row));
+  const result = new Map();
+  for (const po of byId.values()) {
+    const used = new Map();
+    for (const line of po._lines) {
+      const key = purchaseOrderLineReceiptKey(line);
+      const received = Math.max(0,poReceivedQuantityByLine(po,line) - (used.get(key) || 0));
+      used.set(key,(used.get(key) || 0) + Number(line.qty || 0));
+      const wo = String(line.wo_no || (po.purchase_purpose === "Work Order" && po.ap_support_wo_no) || "").trim().toUpperCase();
+      if (!wo || Number(line.destination_qty ?? line.qty) <= received) continue;
+      if (!result.has(wo)) result.set(wo,new Map());
+      result.get(wo).set(po.po_no,po);
+    }
+  }
+  return result;
+}
+
+function waitingPartsDates(wo, orders) {
+  if (!/^waiting (for )?parts$/i.test(wo.status)) return {};
+  const pending = [...(orders.get(wo.wo_no)?.values() || [])].sort((a,b)=>String(a.po_date).localeCompare(String(b.po_date)));
+  const dates = get => pending.map(po => (pending.length > 1 ? po.po_no + " " : "") + (get(po) ? formatDisplayDate(get(po)) : "Pending")).join(" · ");
+  return {parts_ordered: dates(po=>po.po_date) || "No open PO", parts_eta: dates(repairPartsEta)};
+}
+
 function repairReportDescription(wo, issues) {
   const descriptions = issues.map(row => String(row.issue || "").trim()).filter(Boolean);
   return [...new Set(descriptions)].join("; ") || String(wo.description || "").trim();
@@ -38766,11 +38812,13 @@ function repairReportDescription(wo, issues) {
 async function renderRepairReportView() {
   $("viewTitle").textContent = "Repair Reports";
   $("viewSub").textContent = "Repair volume, turnaround, parts, labor, income, operational cost, and gross profit. Reporting only; no accounting entries.";
-  const [workOrders, issues, parts, labor, assets, mechanics, invoices, invoiceLines] = await Promise.all([
+  const [workOrders, issues, parts, labor, assets, mechanics, invoices, invoiceLines, ordersForParts, linesForParts, receiptsForParts] = await Promise.all([
     getViewRows("work_orders").catch(() => []), getViewRows("work_order_issues").catch(() => []), getViewRows("work_order_parts").catch(() => []),
     getViewRows("work_order_labor").catch(() => []), getViewRows("assets").catch(() => []), getViewRows("mechanics").catch(() => []),
     getViewRows("invoices").catch(() => []), getViewRows("invoice_lines").catch(() => []),
+    getViewRows("purchase_orders"), getViewRows("purchase_order_lines"), getViewRows("goods_receipts"),
   ]);
+  const partsOrders = repairPartsOrders(ordersForParts, linesForParts, receiptsForParts);
   const today = truckingToday();
   const first = new Date(`${today}T00:00:00`); first.setDate(1);
   const iso = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -38818,16 +38866,16 @@ async function renderRepairReportView() {
   const repairPriorityRank = (value) => ({ emergency: 0, critical: 1, urgent: 2, high: 3, medium: 4, normal: 5, low: 6 })[String(value || "normal").trim().toLowerCase()] ?? 5;
   const openRepairAgingTable = (rows) => {
     const sorted = [...rows].sort((a, b) => String(a.customer || "Unspecified Customer").localeCompare(String(b.customer || "Unspecified Customer")) || String(a.asset_group || "Fleet Vehicle").localeCompare(String(b.asset_group || "Fleet Vehicle")) || repairPriorityRank(a.priority) - repairPriorityRank(b.priority) || String(a.date || "").localeCompare(String(b.date || "")));
-    const columns = ["date", "wo_no", "priority", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "open_age_days", "income_to_date", "status"];
-    const labels = ["Opened", "WO #", "Priority", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "Days Open", "Income to Date", "Status"];
+    const columns = ["date", "wo_no", "priority", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "parts_ordered", "parts_eta", "open_age_days", "income_to_date", "status"];
+    const labels = ["Opened", "WO #", "Priority", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "PO Date", "Parts ETA", "Days Open", "Income to Date", "Status"];
     return `<section class="parts-report-section repair-report-section" data-repair-report-section><h3>Open Repair Aging</h3>${truckingSimpleTable(sorted, columns, { labels, format: { ...formats, priority: reportWorkOrderPriorityButton, description: (value) => `<span class="repair-description-two-lines" title="${esc(value || "")}">${esc(value || "")}</span>` }, footer: managementReportTotalFooter(sorted, columns), groupBy: (row) => `${row.customer || "Unspecified Customer"}\u0001${row.asset_group || "Fleet Vehicle"}`, groupLabel: (key) => { const [customer, assetGroup] = String(key).split("\u0001"); return `<strong>Customer: ${esc(customer)}</strong><br><span class="repair-equipment-subheader">${esc(assetGroup)}</span>`; }, wrapClass: "trucking-report-table repair-report-table open-repair-aging-table", empty: "No open repairs match this report selection." })}</section>`;
   };
   const openRepairAgingByPriorityTable = (rows) => {
     const priorityLabel = (value) => String(value || "Normal").trim() || "Normal";
     const sequence = repairPrioritySequencePreferences();
     const sorted = [...rows].sort((a, b) => String(a.customer || "Unspecified Customer").localeCompare(String(b.customer || "Unspecified Customer")) || repairPriorityRank(a.priority) - repairPriorityRank(b.priority) || repairPrioritySequenceCompare(a, b, sequence) || String(a.date || "").localeCompare(String(b.date || "")));
-    const columns = ["date", "wo_no", "priority", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "open_age_days", "income_to_date", "status"];
-    const labels = ["Opened", "WO #", "Priority", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "Days Open", "Income to Date", "Status"];
+    const columns = ["date", "wo_no", "priority", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "parts_ordered", "parts_eta", "open_age_days", "income_to_date", "status"];
+    const labels = ["Opened", "WO #", "Priority", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "PO Date", "Parts ETA", "Days Open", "Income to Date", "Status"];
     return `<section class="parts-report-section repair-report-section" data-repair-report-section><h3>Open Repair Aging by Priority</h3><p class="no-print">Use Top, ↑ or ↓ beside a WO to sequence it within its customer and priority group. Order is saved in this browser and used for PDF and Excel.</p>${truckingSimpleTable(sorted, columns, { labels, format: { ...formats, wo_no: repairPrioritySequenceCell, priority: reportWorkOrderPriorityButton, description: (value) => `<span class="repair-description-two-lines" title="${esc(value || "")}">${esc(value || "")}</span>` }, footer: managementReportTotalFooter(sorted, columns), groupBy: (row) => `${row.customer || "Unspecified Customer"}\u0001${priorityLabel(row.priority)}`, groupLabel: (key) => { const [customer, priority] = String(key).split("\u0001"); return `<strong>Customer: ${esc(customer)}</strong><br><span class="repair-equipment-subheader">Priority: ${esc(priorityLabel(priority))}</span>`; }, wrapClass: "trucking-report-table repair-report-table open-repair-aging-table", empty: "No open repairs match this report selection." })}</section>`;
   };
   const formats = { income_to_date: (v) => money(v || 0), labor_hours: (v) => Number(v || 0).toFixed(2), hours: (v) => Number(v || 0).toFixed(2), overtime_hours: (v) => Number(v || 0).toFixed(2), parts_cost: (v) => money(v || 0), labor_cost: (v) => money(v || 0), operational_cost: (v) => money(v || 0), freight: (v) => money(v || 0), income: (v) => money(v || 0), profit: (v) => `<strong>${money(v || 0)}</strong>`, margin: partsReportPercent, avg_turnaround: (v) => v == null ? "—" : `${Number(v).toFixed(1)} days`, turnaround_days: (v) => v == null ? "Open" : `${Number(v)} days`, unit_cost: (v) => money(v || 0), cost: (v) => money(v || 0), billing_value: (v) => money(v || 0) };
@@ -38874,7 +38922,7 @@ async function renderRepairReportView() {
       const reportIssues = issuesByWo.get(String(wo.id || "")) || [];
       const issueDetails = [...new Set([wo.description, ...reportIssues.map(row => row.issue)].map(value => String(value || "").trim()).filter(Boolean))].join("\n");
       const reportMechanics = [...new Set([wo.opening_mechanic, ...reportIssues.map(row => row.assigned_mechanic), ...woLabor.map(row => row.mechanic)].map(value => String(value || "").trim()).filter(Boolean))].join(", ");
-      return { requested_by: wo.requested_by, customer_po: wo.customer_po, issue_details: issueDetails, report_mechanics: reportMechanics, id: wo.id, date: wo.wo_date, wo_no: wo.wo_no, asset_tag: wo.asset_tag || asset.asset_tag, asset_type: assetType, asset_group: assetGroup, asset_description: [asset.year, asset.make, asset.model, asset.name].filter(Boolean).join(" "), customer: wo.bill_to_customer || "Internal / LMS Imports", jobsite: wo.jobsite_location, actual_location: wo.actual_location, priority: wo.priority, work_type: wo.work_type, description: repairReportDescription(wo, reportIssues), status: wo.status, invoice_no: wo.invoice_no || invoiceMeta.invoice_no, issues: (issuesByWo.get(String(wo.id || "")) || []).length, mechanics: [...new Set(woLabor.map((row) => row.mechanic).filter(Boolean))].join(", "), labor_hours: laborHoursTotal, parts_cost: partsCost, labor_cost: laborCostTotal, operational_cost: operationalCost, billing_value: partsBilling + laborBilling, income_to_date: workOrderDraftIncome(wo, woParts, woLabor), freight, income, profit: income - operationalCost, margin: income ? (income - operationalCost) / income * 100 : 0, turnaround_days: daysBetween(wo.wo_date, closeDate), open_age_days: isOpen ? daysBetween(wo.wo_date, today) : 0, is_open: isOpen, voided: Boolean(wo.voided_at || wo.void_date || /void|cancel/i.test(wo.status || "")) };
+      return { requested_by: wo.requested_by, customer_po: wo.customer_po, issue_details: issueDetails, report_mechanics: reportMechanics, id: wo.id, date: wo.wo_date, wo_no: wo.wo_no, asset_tag: wo.asset_tag || asset.asset_tag, asset_type: assetType, asset_group: assetGroup, asset_description: [asset.year, asset.make, asset.model, asset.name].filter(Boolean).join(" "), customer: wo.bill_to_customer || "Internal / LMS Imports", jobsite: wo.jobsite_location, actual_location: wo.actual_location, priority: wo.priority, work_type: wo.work_type, description: repairReportDescription(wo, reportIssues), ...waitingPartsDates(wo, partsOrders), status: wo.status, invoice_no: wo.invoice_no || invoiceMeta.invoice_no, issues: (issuesByWo.get(String(wo.id || "")) || []).length, mechanics: [...new Set(woLabor.map((row) => row.mechanic).filter(Boolean))].join(", "), labor_hours: laborHoursTotal, parts_cost: partsCost, labor_cost: laborCostTotal, operational_cost: operationalCost, billing_value: partsBilling + laborBilling, income_to_date: workOrderDraftIncome(wo, woParts, woLabor), freight, income, profit: income - operationalCost, margin: income ? (income - operationalCost) / income * 100 : 0, turnaround_days: daysBetween(wo.wo_date, closeDate), open_age_days: isOpen ? daysBetween(wo.wo_date, today) : 0, is_open: isOpen, voided: Boolean(wo.voided_at || wo.void_date || /void|cancel/i.test(wo.status || "")) };
     });
     const matchesCommonRepairFilters = (row) => (!customerFilter || row.customer === customerFilter)
       && (!search || Object.values(row).some((value) => String(value || "").toLowerCase().includes(search)));
@@ -38909,7 +38957,7 @@ async function renderRepairReportView() {
     }
     if (show("dashboard")) report.push(`<section class="parts-report-section repair-report-section" data-repair-report-section><h3>Repair Dashboard</h3><div class="stats trucking-income-stats">${stat("Work Orders", String(reportRows.length), `${reportRows.filter((row) => row.is_open).length} open`)}${stat("Parts Cost", money(totalParts), `${partRows.length} usage line${partRows.length === 1 ? "" : "s"}`)}${stat("Labor Cost", money(totalLabor), `${laborRows.reduce((sum, row) => sum + row.hours, 0).toFixed(2)} hours`)}${stat("Invoice Income", money(totalIncome), "Linked repair invoices")}${stat("Gross Profit", money(totalProfit), `Margin ${partsReportPercent(totalIncome ? totalProfit / totalIncome * 100 : 0)}`)}</div></section>`);
     if (show("detail")) report.push(customerGroupedTable("Repair Report by Work Order", reportRows, ["date", "wo_no", "invoice_no", "asset_tag", "asset_description", "jobsite", "mechanics", "issues", "labor_hours", "parts_cost", "labor_cost", "operational_cost", "freight", "income", "profit", "margin", "turnaround_days", "status"], ["Date", "Work Order #", "Invoice #", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Issues", "Labor Hrs", "Parts Cost", "Labor Cost", "Total Cost", "Freight Billed", "Invoice Income", "Gross Profit", "Margin %", "Turnaround", "Status"], formats));
-    if (show("open_work_orders")) report.push(customerGroupedTable("Open Work Orders Report", openReportRows, ["date", "wo_no", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "issues", "labor_hours", "open_age_days", "status"], ["Opened", "Work Order #", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "Issues", "Labor Hrs", "Days Open", "Status"], { ...formats, description: (value) => `<span class="repair-description-two-lines" title="${esc(value || "")}">${esc(value || "")}</span>` }, "No open work orders match this report selection.", "open-work-orders-report-table"));
+    if (show("open_work_orders")) report.push(customerGroupedTable("Open Work Orders Report", openReportRows, ["date", "wo_no", "asset_tag", "asset_description", "jobsite", "mechanics", "description", "parts_ordered", "parts_eta", "issues", "labor_hours", "open_age_days", "status"], ["Opened", "Work Order #", "Asset #", "Equipment Name", "Jobsite", "Mechanic(s)", "Repair Description", "PO Date", "Parts ETA", "Issues", "Labor Hrs", "Days Open", "Status"], { ...formats, description: (value) => `<span class="repair-description-two-lines" title="${esc(value || "")}">${esc(value || "")}</span>` }, "No open work orders match this report selection.", "open-work-orders-report-table"));
     if (show("invoice_summary")) report.push(customerGroupedTable("Repair Report by Invoice", invoiceSummary, ["date", "document_no", "wo_no", "asset_tag", "asset_type", "mechanics", "labor_hours", "parts_cost", "labor_cost", "operational_cost", "freight", "income", "profit", "margin", "turnaround_days"], ["Date", "Invoice #", "Work Order #", "Asset #", "Equipment Type", "Mechanic(s)", "Labor Hrs", "Parts Cost", "Labor Cost", "Total Cost", "Freight Billed", "Invoice Income", "Gross Profit", "Margin %", "Turnaround"], formats));
     if (show("combined_documents")) report.push(customerGroupedTable("Combined Invoice & Work Order Report", combinedDocumentSummary, ["date", "document_no", "asset_tag", "asset_type", "mechanics", "labor_hours", "parts_cost", "labor_cost", "operational_cost", "freight", "income", "profit", "margin", "turnaround_days"], ["Date", "Document #", "Asset #", "Equipment Type", "Mechanic(s)", "Labor Hrs", "Parts Cost", "Labor Cost", "Total Cost", "Freight Billed", "Invoice Income", "Gross Profit", "Margin %", "Turnaround"], formats));
     if (show("jobsite")) report.push(locationReport("Report by Jobsite", reportRows, "jobsite", "Jobsite"));
