@@ -18,3 +18,12 @@ assert.match(body,/actual_location: wo.actual_location/);assert.match(body,/loca
   check.equal(helpers.repairPartsEta({...po,backorder_days:0}),po.po_date);
   check.equal(helpers.repairPartsEta({expected_date:'2026-12-30'}),'2026-12-30');
 }
+
+{
+  const describe = require('node:vm').runInNewContext('(' + require('../source.cjs').functions(['repairReportDescription']) + ')');
+  const check = require('node:assert/strict');
+  check.equal(describe({description:'SYK11015AT5W01707'}, [{issue:'Install Teeth'}]), 'Install Teeth');
+  for (const issue of ['Low Power','Limp Mode']) check.equal(describe({description:null}, [{issue}]), issue);
+  check.equal(describe({description:'Original'}, [{issue:'  '}]), 'Original');
+  check.equal(describe({}, [{issue:'Leak'}, {issue:' Leak '}, {issue:'Low Power'}]), 'Leak; Low Power');
+}
