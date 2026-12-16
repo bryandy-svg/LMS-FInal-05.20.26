@@ -5,3 +5,16 @@ const base={is_open:true,labor_hours:2,parts_cost:10,labor_cost:20,operational_c
 c.renderLocation('Report by Jobsite',rows,'jobsite','Jobsite');assert.equal(tables[0].rows.length,2);assert.equal(tables[0].rows.find(r=>r.label==='Job A').work_orders,2);assert.equal(tables[0].rows.reduce((n,r)=>n+r.income,0),150);
 tables.length=0;c.renderLocation('Report by Actual Location',rows,'actual_location','Actual Location');assert.equal(tables[0].rows.find(r=>r.label==='Yard').work_orders,2);assert.equal(tables[0].rows.find(r=>r.label==='Unspecified').work_orders,1);assert.equal(tables[1].options.groupBy(rows[2]),'Unspecified');assert(tables[1].columns.includes('jobsite'));assert(tables[1].columns.includes('actual_location'));
 assert.match(body,/actual_location: wo.actual_location/);assert.match(body,/locationReport\("Report by Actual Location", reportRows/);assert.match(body,/value="jobsite">Report by Jobsite/);console.log('PASS separate jobsite and actual location grouping, missing locations and summary totals');
+{
+  const helpers = {formatDisplayDate:x=>x};
+  require('node:vm').runInNewContext(require('../source.cjs').functions(['repairPartsEta','waitingPartsDates','repairPartsOrders','poReceivedQuantityByLine','purchaseOrderReceiptKey','purchaseOrderLineReceiptKey','normalizedPurchaseLink','activeReceipts','isReversedGoodsReceipt']),helpers);
+  const check=require('node:assert/strict');
+  const po={id:1,po_no:'PO-1',status:'Partially Received',po_date:'2026-12-28',backorder_days:7};
+  const wo={wo_no:'W1',status:'Waiting Parts'};
+  const pending=helpers.repairPartsOrders([po,{...po,id:2,po_no:'PO-2',backorder_days:null}], [{po_id:1,sku:'A',qty:2,wo_no:'W1'},{po_id:1,sku:'B',qty:1,wo_no:'W2'},{po_id:2,sku:'C',qty:1,wo_no:'W1'}],[{po_id:1,sku:'A',received_qty:1},{po_id:1,sku:'B',received_qty:1}]);
+  check.equal(helpers.waitingPartsDates(wo,pending).parts_eta,'PO-1 2027-01-04 · PO-2 Pending');
+  check.equal(pending.has('W2'),false);
+  check.equal(helpers.waitingPartsDates({...wo,status:'Open'},pending).parts_eta,undefined);
+  check.equal(helpers.repairPartsEta({...po,backorder_days:0}),po.po_date);
+  check.equal(helpers.repairPartsEta({expected_date:'2026-12-30'}),'2026-12-30');
+}
