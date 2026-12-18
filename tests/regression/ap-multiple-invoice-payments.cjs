@@ -14,3 +14,17 @@ console.log('PASS invoice-specific balance, assignment, settlement, void, vendor
 vm.runInContext(functions(['checkRunPayableSelectionKey']),c);
 assert.notEqual(c.checkRunPayableSelectionKey({vendor,po_no:'PO-7104',invoice_no:old}),c.checkRunPayableSelectionKey({vendor,po_no:'PO-7104',invoice_no:fresh}),'Invoices on same PO have independent checkboxes');
 const {source}=require('../source.cjs');assert.equal((source.match(/CSS.escape\(checkRunPayableSelectionKey\(row\)\)/g)||[]).length,2,'Both single and grouped check runs read invoice-specific checkboxes');
+
+{
+  const ctx = Object.fromEntries('esc badge formatDisplayDate money poPartsSubtotal poFreight poTotal poReceivedTotal purchaseOrderWaybillNumbers'.split(' ').map(k=>[k,()=> '']));
+  require('node:vm').runInNewContext(require('../source.cjs').functions('purchaseOrderRowHtml isPendingLandedCostPurchaseOrder hasPaidPartialReceipt isClosedPurchaseOrder isBlanketPurchaseOrder isLandedCostPayable linkedLandedSourcePoNos poReceiptStatus activeReceipts isReversedGoodsReceipt purchaseOrderLineReceiptKey purchaseOrderReceiptKey normalizedPurchaseLink purchaseOrderPurpose isCustomerPurchaseOrder'.split(' ')),ctx);
+  const check=require('node:assert/strict');
+  const po={po_no:'PO-7104',payment_status:'Paid',status:'Partially Received',match_status:'Matched',_lines:[{sku:'A',qty:3},{sku:'B',qty:1}],_receipts:[{sku:'A',received_qty:3}]};
+  const html=ctx.purchaseOrderRowHtml(po);
+  check.match(html,/data-po-gr=/);
+  check.match(html,/data-po-edit=/);
+  check.doesNotMatch(html,/data-po-(pay|close|match)=/);
+  for(const patch of [{status:'Closed PO'},{status:'Cancelled'},{status:'Void'},{status:'Reversed'},{po_type:'Blanket'},{_receipts:[...po._receipts,{sku:'B',received_qty:1}]}]){
+    check.doesNotMatch(ctx.purchaseOrderRowHtml({...po,...patch}),/data-po-(gr|edit)=/);
+  }
+}

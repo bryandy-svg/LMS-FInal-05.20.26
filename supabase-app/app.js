@@ -15429,7 +15429,16 @@ function isPendingLandedCostPurchaseOrder(po) {
   return activeReceipts(po).length > 0 && !isLandedCostAllocationComplete(po);
 }
 
+// A paid invoice can cover just one delivery of a standard PO.
+function hasPaidPartialReceipt(po) {
+  if (!po || isBlanketPurchaseOrder(po) || isLandedCostPayable(po)) return false;
+  const state = [po.status, po.payment_status].join(" ");
+  return /\bpaid\b/i.test(state) && !/closed|cancel|void|reversed|goods received/i.test(state)
+    && poReceiptStatus(po) === "Partially Received";
+}
+
 function isClosedPurchaseOrder(po) {
+  if (hasPaidPartialReceipt(po)) return false;
   const text = `${po?.status || ""} ${po?.payment_status || ""}`.toLowerCase();
   return /paid|closed|cancel|void|reversed|goods received/.test(text) || poReceiptStatus(po) === "Goods Received";
 }
@@ -15549,9 +15558,9 @@ function purchaseOrderRowHtml(po) {
   const fullyReceived = poReceiptStatus(po) === "Goods Received";
   const canPay = !terminal && String(po.match_status || "").toLowerCase() === "matched" && String(po.payment_status || "").toLowerCase() !== "paid";
   const landedAp = isLandedCostPayable(po);
-  const canClose = !closed && (landedAp || /matched|goods received/i.test(`${po.match_status || ""} ${po.status || ""}`));
+  const canClose = !closed && !hasPaidPartialReceipt(po) && (landedAp || /matched|goods received/i.test(`${po.match_status || ""} ${po.status || ""}`));
   const documentActions = `<button class="rowbtn" type="button" data-po-pdf="${esc(po.po_no)}">PDF</button><button class="rowbtn" type="button" data-po-pdf-internal="${esc(po.po_no)}">PDF internal</button><button class="rowbtn" type="button" data-po-email="${esc(po.po_no)}">Email</button>`;
-  const workflowActions = closed || terminal || landedAp ? "" : `${fullyReceived ? "" : `<button class="rowbtn" type="button" data-po-gr="${esc(po.po_no)}">GR</button>`}<button class="rowbtn" type="button" data-po-landed="${esc(po.po_no)}">${pendingLandedCost ? "Allocate Landed Cost" : "Landed AP"}</button><button class="rowbtn" type="button" data-po-match="${esc(po.po_no)}">=</button>`;
+  const workflowActions = hasPaidPartialReceipt(po) ? `<button class="rowbtn" type="button" data-po-gr="${esc(po.po_no)}">Receive</button>` : closed || terminal || landedAp ? "" : `${fullyReceived ? "" : `<button class="rowbtn" type="button" data-po-gr="${esc(po.po_no)}">GR</button>`}<button class="rowbtn" type="button" data-po-landed="${esc(po.po_no)}">${pendingLandedCost ? "Allocate Landed Cost" : "Landed AP"}</button><button class="rowbtn" type="button" data-po-match="${esc(po.po_no)}">=</button>`;
   const editAction = closed ? "" : `<button class="rowbtn" type="button" data-po-edit="${esc(po.po_no)}">Edit</button>`;
   const reverseReceiptAction = activeReceipts(po).length ? `<button class="rowbtn danger" type="button" data-po-reverse-gr="${esc(po.po_no)}">Reverse GR</button>` : "";
   const salesOrderAction = isCustomerPurchaseOrder(po) && activeReceipts(po).length
@@ -16212,8 +16221,16 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
     receiveButton.type = "button";
     receiveButton.className = "primary";
     receiveButton.textContent = "Receive";
-    receiveButton.title = "Save this PO and open Goods Receipt";
-    receiveButton.onclick = () => runExclusiveModalSave(receiveButton, () => savePurchaseOrderModal({ receiveAfterSave: true }));
+    if (hasPaidPartialReceipt(po)) {
+      receiveButton.title = "Receive remaining items from the saved PO";
+      receiveButton.onclick = () => {
+        if (closeModal() === false) return;
+        return openGoodsReceiptModal(po);
+      };
+    } else {
+      receiveButton.title = "Save this PO and open Goods Receipt";
+      receiveButton.onclick = () => runExclusiveModalSave(receiveButton, () => savePurchaseOrderModal({ receiveAfterSave: true }));
+    }
     $("modalSave").before(receiveButton);
   }
   if (po && isBlanketPurchaseOrder(po) && activeReceipts(po).length) {
@@ -17710,6 +17727,7 @@ async function postLandedCostInvoiceLedger(landedPo, sourcePoNo, costType = "Oth
 async function openGoodsReceiptModal(po) {
   await hydrateLineProducts(po?._lines || []);
   if (!po) return;
+  const paidDelivery = hasPaidPartialReceipt(po);
   const poWaybill = String(po.notes || "").match(/^PO Waybill #:\s*(.*)$/m)?.[1]?.trim() || "";
   const freightInvoice = String(po.notes || "").match(/^Inland Freight and Other Cost invoice #:\s*(.*)$/m)?.[1]?.trim() || "";
   const initialFreight = activeReceipts(po).length ? 0 : Number(po.freight_amount || 0);
@@ -17724,8 +17742,8 @@ async function openGoodsReceiptModal(po) {
       <div class="field"><label>Date</label><input data-product-field="gr_date" data-gr-date-input value="${esc(formatDisplayDate(today()))}" placeholder="mm/dd/yyyy" inputmode="numeric"></div>
       ${productInput("PO #", "po_no", po.po_no)}
       ${productInput("Vendor", "vendor", po.vendor || "")}
-      <div class="field"><label>Vendor Invoice # <span aria-hidden="true">*</span></label><input data-product-field="vendor_invoice_no" value="${esc(po.vendor_invoice_no || "")}" required aria-required="true" autocomplete="off"></div>
-      <div class="field"><label>Invoice Date <span aria-hidden="true">*</span></label><input data-product-field="vendor_invoice_date" data-gr-date-input value="${esc(po.vendor_invoice_date ? formatDisplayDate(po.vendor_invoice_date) : "")}" placeholder="mm/dd/yyyy" inputmode="numeric" required aria-required="true"></div>
+      <div class="field"><label>Vendor Invoice # <span aria-hidden="true">*</span></label><input data-product-field="vendor_invoice_no" value="${esc(paidDelivery ? "" : po.vendor_invoice_no || "")}" required aria-required="true" autocomplete="off"></div>
+      <div class="field"><label>Invoice Date <span aria-hidden="true">*</span></label><input data-product-field="vendor_invoice_date" data-gr-date-input value="${esc(!paidDelivery && po.vendor_invoice_date ? formatDisplayDate(po.vendor_invoice_date) : "")}" placeholder="mm/dd/yyyy" inputmode="numeric" required aria-required="true"></div>
       ${po.landed_cost_enabled || poWaybill ? `<div class="field"><label>Waybill #</label><input data-product-field="waybill_no" value="${esc(poWaybill)}" autocomplete="off"><small>Carried from the PO; confirm for this delivery.</small></div>` : ""}
       <div class="field"><label>Inland Freight and Other Cost</label><input type="number" min="0" step="0.01" data-product-field="receipt_inland_freight" data-gr-header-cost value="${esc(initialFreight)}"><small>PO amount defaults on the first receipt only. Confirm the charge for this delivery.</small></div>
       <div class="field"><label><input type="checkbox" id="grSeparateFreightInvoice" ${freightInvoice ? "checked" : ""}> Different invoice for Inland Freight and Other Cost</label></div>
