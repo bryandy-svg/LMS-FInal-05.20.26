@@ -3669,3 +3669,13 @@ table tbody td:has(.row-action-menu[open]) { z-index: 46; }
     min-width: 155px;
   }
 }
+
+@media screen {
+  .aging-table-wrap td[data-aging-field="description_issue"] {
+    min-width: 290px;
+    max-width: 420px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .aging-table-wrap td[data-aging-field="customer_po"] { min-width: 145px; }
+}
