@@ -5945,7 +5945,7 @@ function promptVoidDetails(documentLabel, defaultReason = "Entered in error") {
 async function renderAgingSummaryView() {
   $("viewTitle").textContent = "Aging Summary";
   $("viewSub").textContent = "AR/AP aging by customer/vendor as of a selected date.";
-  const [invoices, invoiceLines, payments, purchaseOrders, poLines, receipts, gl, checkRuns] = await Promise.all([
+  const [invoices, invoiceLines, payments, purchaseOrders, poLines, receipts, gl, checkRuns, workOrders, issues, orders] = await Promise.all([
     getViewRows("invoices"),
     getViewRows("invoice_lines"),
     getViewRows("customer_payments"),
@@ -5954,26 +5954,75 @@ async function renderAgingSummaryView() {
     getViewRows("goods_receipts"),
     getViewRows("general_ledger"),
     getViewRows("check_runs"),
+    getViewRows("work_orders", {columns:"id,wo_no,customer_po,description"}).catch(() => []),
+    getViewRows("work_order_issues", {columns:"wo_id,issue"}).catch(() => []),
+    getViewRows("sales_orders", {columns:"order_no,customer_po"}).catch(() => []),
   ]);
-  productMeta.aging = { invoices, invoiceLines, payments, purchaseOrders, poLines, receipts, gl, checkRuns };
+  productMeta.aging = { details: agingInvoiceDetails({ invoices, invoiceLines, workOrders, issues, orders }), invoices, invoiceLines, payments, purchaseOrders, poLines, receipts, gl, checkRuns };
   currentRows = agingRows("ar", "summary", "");
   currentCfg = agingCfg("summary");
   $("content").innerHTML = `
     <section class="panel">
       <div class="panel-head"><div class="panel-title"><strong>AR / AP Aging As Of</strong><span>Type a date like 12/31/2025. Blank means today.</span></div><div class="actions"><label class="mini-filter">As of <input id="agingAsOf" placeholder="mm/dd/yyyy or yyyy-mm-dd"></label>${suggestInput("agingType", ["ar", "ap"], "ar", "Type")}${suggestInput("agingMode", ["summary", "detail"], "summary", "Mode")}<button id="agingApply">Apply</button><button id="agingBackBtn" type="button" hidden>Back to Aging Summary</button><button id="agingReceivePaymentBtn" type="button" hidden>Receive payment — selected invoices</button><button id="agingEmailSelectedBtn" type="button" hidden>Email selected invoices</button><button id="agingDownloadSelectedBtn" type="button" hidden>Download selected PDFs</button><button id="agingCsvBtn">Excel</button><button id="agingPdfExtractBtn">Aging PDF Extract</button></div></div>
       <div class="toolbar"><input class="searchbox" id="agingSearch" placeholder="Search aging by customer, vendor, invoice, reference"></div>
+      <div id="agingDates" hidden><div class="toolbar">
+        <label class="mini-filter">Invoice date from <input type="date" id="agingFrom"></label>
+        <label class="mini-filter">To <input type="date" id="agingTo"></label>
+        <button type="button" id="agingClearDates">Clear dates</button>
+      </div></div>
       <div id="agingNotice" class="notice">${agingNoticeText("ar", "")}</div>
       <div id="agingTableHost">${agingTableHtml(currentRows, "summary")}</div>
     </section>`;
   $("agingReceivePaymentBtn").onclick = openAgingBatchPayment;
   $("agingApply").onclick = applyAgingFilters;
+  $("agingFrom").onchange = $("agingTo").onchange = renderFilteredAging;
+  $("agingClearDates").onclick = () => {
+    $("agingFrom").value = $("agingTo").value = "";
+    renderFilteredAging();
+  };
   $("agingSearch").oninput = renderFilteredAging;
-  $("agingCsvBtn").onclick = exportCurrentCsv;
+  $("agingCsvBtn").onclick = () => {
+    if (![...$("agingTableHost").querySelectorAll(".aging-table-wrap tbody tr")].some(tr => tr.style.display !== "none" && !tr.querySelector(".empty"))) return alert("No visible aging rows to export.");
+    exportCurrentCsv();
+  };
   $("agingPdfExtractBtn").onclick = printAgingExtract;
   $("agingBackBtn").onclick = backToAgingSummary;
   $("agingEmailSelectedBtn").onclick = emailSelectedAgingInvoices;
   $("agingDownloadSelectedBtn").onclick = showAgingPdfDownloadOptions;
   bindAgingTableControls();
+}
+
+function agingInvoiceDetails({ invoices, invoiceLines, workOrders, issues, orders }) {
+  const repairs = new Map(workOrders.map(w => [w.wo_no, w]));
+  const sales = new Map(orders.map(o => [o.order_no, o]));
+  const byWork = new Map(), byInvoice = new Map();
+  function add(map, key, value) {
+    if (!key || !value) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(value);
+  }
+  for (const issue of issues) add(byWork, issue.wo_id, issue.issue?.trim());
+  for (const line of invoiceLines) {
+    const text = line.description?.trim() || line.product_name?.trim();
+    add(byInvoice, line.invoice_id || line.invoice_no, text);
+  }
+  return new Map(invoices.map(inv => {
+    const wo = repairs.get(inv.source_ref) || (/work order|repair/i.test(inv.type || "") && repairs.get(inv.invoice_no));
+    const order = sales.get(inv.source_ref);
+    const descriptions = [wo?.description, ...(byWork.get(wo?.id) || [])];
+    const repair = [...new Set(descriptions.map(v => v?.trim()).filter(Boolean))].join("; ");
+    const lines = byInvoice.get(inv.id) || byInvoice.get(inv.invoice_no) || [];
+    return [inv.id, {
+      customer_po: inv.customer_po || wo?.customer_po || order?.customer_po || "",
+      description_issue: repair || inv.description || [...new Set(lines)].join("; ")
+    }];
+  }));
+}
+
+function agingInvoiceInRange(row, from, to) {
+  if (!from && !to) return true;
+  const date = String(row.invoice_date || "").slice(0,10);
+  return !!date && (!from || date >= from) && (!to || date <= to);
 }
 
 function applyAgingFilters() {
@@ -5985,8 +6034,11 @@ function applyAgingFilters() {
   }
   const type = $("agingType")?.value || "ar";
   const mode = $("agingMode")?.value || "summary";
+  const drill = productMeta.aging.drill;
+  if (mode === "detail" && drill?.type === type) return drillIntoAgingName(drill.name, drill.bucket);
+  productMeta.aging.drill = null;
   currentRows = agingRows(type, mode, asOfInput);
-  currentCfg = agingCfg(mode);
+  currentCfg = agingCfg(mode, type);
   $("agingNotice").textContent = agingNoticeText(type, asOf);
   renderFilteredAging();
 }
@@ -5994,8 +6046,14 @@ function applyAgingFilters() {
 function renderFilteredAging() {
   const mode = $("agingMode")?.value || "summary";
   const q = ($("agingSearch")?.value || "").toLowerCase();
-  const rows = currentRows.filter((row) => !q || Object.values(row).join(" ").toLowerCase().includes(q));
-  $("agingTableHost").innerHTML = agingTableHtml(rows, mode) + agingControlReviewHtml($("agingType")?.value || "ar", q);
+  $("agingDates").hidden = mode !== "detail";
+  if (mode !== "detail") $("agingFrom").value = $("agingTo").value = "";
+  const from = $("agingFrom").value, to = $("agingTo").value;
+  $("agingTo").setCustomValidity(from && to && from > to ? "To must be on or after From." : "");
+  $("agingTo").reportValidity();
+  const rows = currentRows.filter(row => agingInvoiceInRange(row, from, to)
+    && (!q || Object.values(row).join(" ").toLowerCase().includes(q)));
+  $("agingTableHost").innerHTML = agingTableHtml(rows, mode, $("agingType").value) + agingControlReviewHtml($("agingType")?.value || "ar", q);
   bindAgingTableControls();
   updateAgingActionButtons();
 }
@@ -6072,13 +6130,15 @@ async function openAgingBatchPayment() {
     const rows = accountsReceivableRows(data).filter(row => selectedIds.has(String(row.id)) && row.balance > 0.005 && !/void|cancel|reverse|written off|paid/i.test(row.status || '')).map(row => ({ ...row, invoice_no: row.stored_invoice_no || row.invoice_no }));
     if (rows.length !== selectedIds.size) return alert('Some selected invoices are now paid, cancelled, credited, or assigned to another customer. Refresh Aging and select the remaining open invoices.');
     if (!button.isConnected) return;
-    const state = { asOf: $('agingAsOf').value, search: $('agingSearch').value, ids: new Set(currentRows.map(row => String(row._record_id || row.id || ''))) };
+    const state = { from: $('agingFrom')?.value || '', to: $('agingTo')?.value || '', asOf: $('agingAsOf').value, search: $('agingSearch').value, ids: new Set(currentRows.map(row => String(row._record_id || row.id || ''))) };
     data.afterSettlement = async () => {
       await renderAgingSummaryView();
       $('agingAsOf').value = state.asOf;
       $('agingType').value = 'ar';
       $('agingMode').value = 'detail';
       $('agingSearch').value = state.search;
+      $('agingFrom').value = state.from;
+      $('agingTo').value = state.to;
       currentRows = agingRows('ar','detail',state.asOf).filter(row => state.ids.has(String(row._record_id || row.id || '')));
       currentCfg = agingCfg('detail');
       $('agingNotice').textContent = agingNoticeText('ar',parseFlexibleDate(state.asOf));
@@ -6199,6 +6259,7 @@ function showAgingPdfDownloadOptions() {
 }
 
 function backToAgingSummary() {
+  productMeta.aging.drill = null;
   const asOfInput = $("agingAsOf")?.value || "";
   const type = $("agingType")?.value || "ar";
   if ($("agingMode")) $("agingMode").value = "summary";
@@ -6288,15 +6349,18 @@ function drillIntoAgingName(name, bucket = "balance") {
   if (!name) return;
   const asOfInput = $("agingAsOf")?.value || "";
   const type = $("agingType")?.value || "ar";
-  agingSummarySearchBeforeDrill = $("agingSearch")?.value || "";
+  if (!productMeta.aging.drill) {
+    agingSummarySearchBeforeDrill = $("agingSearch")?.value || "";
+    $("agingSearch").value = "";
+  }
+  productMeta.aging.drill = {type, name, bucket};
   if ($("agingMode")) $("agingMode").value = "detail";
-  if ($("agingSearch")) $("agingSearch").value = "";
   const bucketFields = new Set(["current", "days30", "days60", "days90", "over90"]);
   currentRows = agingRows(type, "detail", asOfInput).filter((row) => {
     if (String(row.name || "") !== name) return false;
     return !bucketFields.has(bucket) || Math.abs(Number(row[bucket] || 0)) > 0.004;
   });
-  currentCfg = agingCfg("detail");
+  currentCfg = agingCfg("detail", type);
   const asOf = parseFlexibleDate(asOfInput) || today();
   const bucketLabels = { balance: "all balances", count: "all invoices", current: "Current", days30: "1-30 days", days60: "31-60 days", days90: "61-90 days", over90: "90+ days" };
   $("agingNotice").textContent = `${agingNoticeText(type, asOf)} Showing ${bucketLabels[bucket] || "invoice"} detail for ${name}.`;
@@ -6306,7 +6370,9 @@ function drillIntoAgingName(name, bucket = "balance") {
 function agingRows(type, mode, asOfInput) {
   const asOf = parseFlexibleDate(asOfInput) || today();
   const baseRows = type === "ap" ? apAgingDetailRows(asOf) : arAgingDetailRows(asOf);
-  if (mode === "detail") return baseRows;
+  if (mode === "detail") return type === "ar"
+    ? baseRows.map(row => ({...row, ...productMeta.aging.details.get(row._record_id)}))
+    : baseRows;
   const grouped = new Map();
   baseRows.forEach((row) => {
     const key = row.name;
@@ -6646,13 +6712,14 @@ function worstAgingLabel(row) {
   return "Current";
 }
 
-function agingCfg(mode) {
-  if (mode === "detail") return { heads: ["select", "name", "reference", "invoice_no", "invoice_date", "due_date", "balance", "current", "days30", "days60", "days90", "over90", "status", "actions"], labels: ["Select", "Name", "Reference", "Invoice #", "Invoice Date", "Due Date", "Balance", "Current", "1-30", "31-60", "61-90", "90+", "Status", "Actions"] };
+function agingCfg(mode, type = "ar") {
+  const ar = type === "ar";
+  if (mode === "detail") return { heads: ["select", "name", "reference", "invoice_no", ...(ar ? ["customer_po","description_issue"] : []), "invoice_date", "due_date", "balance", "current", "days30", "days60", "days90", "over90", "status", "actions"], labels: ["Select", "Name", "Reference", "Invoice #", ...(ar ? ["Customer PO","Description / Issue"] : []), "Invoice Date", "Due Date", "Balance", "Current", "1-30", "31-60", "61-90", "90+", "Status", "Actions"] };
   return { heads: ["name", "count", "balance", "current", "days30", "days60", "days90", "over90", "oldest_due", "worst_aging"], labels: ["Name", "Invoices", "Balance", "Current", "1-30", "31-60", "61-90", "90+", "Oldest Due", "Worst Aging"] };
 }
 
-function agingTableHtml(rows, mode) {
-  const cfg = agingCfg(mode);
+function agingTableHtml(rows, mode, type = "ar") {
+  const cfg = agingCfg(mode, type);
   const numericFields = new Set(["count", "balance", "current", "days30", "days60", "days90", "over90"]);
   const totalCell = (field) => {
     if (field === "name") return "<strong>TOTAL</strong>";
@@ -6684,18 +6751,20 @@ function printAgingExtract() {
     if (row.style.display === "none") row.remove();
   });
   const labels = [...printableTable.querySelectorAll("thead tr:first-child th")].map((cell) => String(cell.textContent || "").trim().toLowerCase());
-  const removeIndexes = labels.map((label, index) => /^(select|actions)$/.test(label) ? index : -1).filter((index) => index >= 0).sort((a, b) => b - a);
+  const removeIndexes = labels.map((label, index) => /^(select( all)?|actions)$/.test(label) ? index : -1).filter((index) => index >= 0).sort((a, b) => b - a);
   removeIndexes.forEach((index) => printableTable.querySelectorAll("tr").forEach((row) => row.children[index]?.remove()));
   printableTable.querySelectorAll("button").forEach((button) => button.replaceWith(document.createTextNode(button.textContent || "")));
   printableTable.querySelectorAll("input,select,textarea").forEach((control) => control.remove());
   const type = $("agingType")?.value === "ap" ? "Accounts Payable" : "Accounts Receivable";
   const mode = $("agingMode")?.value === "detail" ? "Detail" : "Summary";
   const asOf = parseFlexibleDate($("agingAsOf")?.value || "") || today();
+  const from = $("agingFrom").value, to = $("agingTo").value;
+  const dateCaption = from || to ? " · Invoice dates " + (from || "Start") + " through " + (to || "As of") : "";
   const visibleCount = printableTable.querySelectorAll("tbody tr").length;
   const balanceText = printableTable.querySelector('[data-aging-total-field="balance"]')?.textContent?.trim() || money(0);
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(type)} Aging ${esc(mode)}</title><style>
     @page{size:Letter landscape;margin:.3in}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}html,body{margin:0;padding:0;background:#fff;color:#172638;font-family:Arial,Helvetica,sans-serif;font-size:9px}.report-document-heading{text-align:center;border-bottom:3px solid #075d73;padding:0 0 8px;margin:0 0 10px}.report-document-heading strong,.report-document-heading span,.report-document-heading small{display:block}.report-document-heading strong{color:#075d73;font-size:14px;letter-spacing:.08em}.report-document-heading span{font-size:22px;font-weight:800;margin:2px 0}.report-document-heading small{color:#526579;font-size:10px}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:8px 0 11px}.stat{border:1px solid #ccd7e0;border-radius:5px;padding:7px 9px}.stat span,.stat strong,.stat small{display:block}.stat strong{font-size:16px;margin:2px 0;color:#102033}.stat small{font-size:8px;color:#526579}.report-section-heading{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:1.5px solid #31566f;margin:10px 0 5px;padding-bottom:4px}.report-section-heading strong{font-size:13px}.report-section-heading span{color:#526579;font-size:8.5px}table{width:100%;border-collapse:collapse;table-layout:fixed}thead{display:table-header-group}tr{break-inside:avoid}th,td{border-bottom:1px solid #d2dce4;padding:4px 4px;vertical-align:top;text-align:right;line-height:1.18;overflow-wrap:anywhere}th{background:#e8f0f5;color:#19334c;font-size:7.5px;text-transform:uppercase}td{font-size:8.5px}th:first-child,td:first-child{text-align:left}tfoot{display:table-row-group}.aging-grand-total td{border-top:2px solid #075d73;border-bottom:2px solid #075d73;background:#eef5f7;color:#102033;font-size:9px;padding-top:6px;padding-bottom:6px}.footer{margin-top:12px;padding-top:6px;border-top:1px solid #ccd7e0;color:#526579;font-size:8px}@media print{body{width:100%}}
-  </style></head><body><div class="report-document-heading"><strong>LMS IMPORTS</strong><span>${esc(type)} Aging ${esc(mode)}</span><small>As of ${esc(formatDisplayDate(asOf))}</small></div><div class="stats"><div class="stat"><span>Report</span><strong>${esc(type)}</strong><small>${esc(mode)} view</small></div><div class="stat"><span>Rows Included</span><strong>${esc(visibleCount)}</strong><small>Current visible and filtered records</small></div><div class="stat"><span>Total Open Balance</span><strong>${esc(balanceText)}</strong><small>Reconciles to the report total below</small></div></div><div class="report-section-heading"><strong>Aging Extract</strong><span>Current · 1-30 · 31-60 · 61-90 · 90+</span></div>${printableTable.outerHTML}<div class="footer">Generated ${esc(formatDisplayDate(today()))}. This extract reflects the selected aging type, view, as-of date, search, and column filters.</div></body></html>`;
+  </style></head><body><div class="report-document-heading"><strong>LMS IMPORTS</strong><span>${esc(type)} Aging ${esc(mode)}</span><small>As of ${esc(formatDisplayDate(asOf))}${esc(dateCaption)}</small></div><div class="stats"><div class="stat"><span>Report</span><strong>${esc(type)}</strong><small>${esc(mode)} view</small></div><div class="stat"><span>Rows Included</span><strong>${esc(visibleCount)}</strong><small>Current visible and filtered records</small></div><div class="stat"><span>Total Open Balance</span><strong>${esc(balanceText)}</strong><small>Reconciles to the report total below</small></div></div><div class="report-section-heading"><strong>Aging Extract</strong><span>Current · 1-30 · 31-60 · 61-90 · 90+</span></div>${printableTable.outerHTML}<div class="footer">Generated ${esc(formatDisplayDate(today()))}. This extract reflects the selected aging type, view, as-of date, search, and column filters.</div></body></html>`;
   openPrintWindow(html, `${type.toLowerCase().replace(/\s+/g, "-")}-aging-${mode.toLowerCase()}-${asOf}`);
 }
 
