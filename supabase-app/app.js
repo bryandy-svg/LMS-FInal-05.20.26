@@ -5663,9 +5663,33 @@ function fleetStayCost(from, to, rate) {
     internal_cost:units.reduce((sum,[n,,r])=>sum+n*Math.round(Number(r)*100),0)/100};
 }
 
+function fleetStayEvidence(data, moves, canonical) {
+  const tags = new Map(data.assets.map(a=>[String(a.asset_tag||"").trim().toLowerCase(),a.asset_tag]));
+  const events = data.events.filter(e=>["Fleet Location","Current Fleet Record"].includes(e.source));
+  function add(tag,date,location,source,reference) {
+    const asset_tag=tags.get(String(tag||"").split("|")[0].trim().toLowerCase());
+    if (!asset_tag || !date || !location?.trim()) return;
+    events.push({asset_tag,event_date:fleetReportDate(date),location:canonical(location),source,reference});
+  }
+  for (const fuel of data.fuelLogs) {
+    if (!/void|cancel|revers|draft/i.test(fuel.status||"")) add(fuel.asset_tag,fuel.fuel_date,fuel.jobsite,"Fuel Run",fuel.report_no);
+  }
+  for (const wo of data.workOrders) add(wo.asset_tag,wo.wo_date,wo.actual_location,"WO actual location",wo.wo_no);
+  const lines=new Map(data.truckingRequestLines.map(line=>[[line.request_no,line.line_no].join("|"),line]));
+  const requests=new Map(data.truckingRequests.map(r=>[r.request_no,r]));
+  for (const move of moves) {
+    const request=requests.get(move.request_no);
+    if (move.status!=="Finalized" || !/^equipment move$/i.test(String(request?.service_needed||move.service||"").trim())) continue;
+    const line=lines.get([move.request_no,move.request_line_no].join("|"));
+    const date=move.move_date || (move.finalized_at && new Date(Date.parse(move.finalized_at)+36000000).toISOString().slice(0,10));
+    add(line?.asset_tag || move.requested_equipment_label,date,move.destination||line?.destination||request?.destination,"Completed Move",move.ticket_no);
+  }
+  return events;
+}
+
 function recordedFleetIntervals(events, assets) {
-  // Jobsite aliases have already been resolved. Requests and service visits are not transfers.
-  const recorded = events.filter(e=>e.source === "Fleet Location" || e.source === "Current Fleet Record");
+  // Only actual work locations, receiving units on fuel runs, and finalized moves qualify alongside fleet records.
+  const recorded = events.filter(e=>["Fleet Location","Current Fleet Record","Completed Move","Fuel Run","WO actual location"].includes(e.source));
   return buildFleetLocationIntervals(recorded, assets).map(row=>({...row, arrival:row.from_date}));
 }
 
@@ -5733,7 +5757,7 @@ function buildFleetLocationIntervals(events, assets) {
     const changes = [];
     // A same-day transfer belongs to the final site. Keep all evidence in Detailed Events.
     const daily = new Map();
-    const rank = e => ["Fuel Run","Work Order","Equipment Request","Move Request","Current Fleet Record","Fleet Location"].indexOf(e.source);
+    const rank = e => ["Work Order","WO actual location","Fuel Run","Equipment Request","Move Request","Completed Move","Current Fleet Record","Fleet Location"].indexOf(e.source);
     for (const event of rows) {
       const prior = daily.get(event.event_date);
       if (!prior || rank(event)>=rank(prior)) daily.set(event.event_date,event);
@@ -5830,8 +5854,8 @@ function fleetEquipmentReportMarkup(report, printMode = false) {
   const detail = sections.has("event_detail") && fleetReportTable(report.events, ["event_date", "asset_tag", "location", "source", "reference", "detail"], ["Date", "Asset #", "Location", "Event Source", "Reference", "Details"], { event_date: (value) => esc(formatDisplayDate(value)) });
   let staySection = "";
   if (sections.has("equipment_stays")) {
-    const fields = ["asset_tag","description","location","arrival","from_date","to_date","duration_days","breakdown","internal_cost"];
-    const labels = ["Asset #","Equipment","Jobsite","First recorded","From","To","Days","Rental breakdown","In-house cost"];
+    const fields = ["asset_tag","description","location","arrival","from_date","to_date","duration_days","breakdown","internal_cost","evidence"];
+    const labels = ["Asset #","Equipment","Jobsite","First recorded","From","To","Days","Rental breakdown","In-house cost","Source"];
     if (!printMode && isBryanOwner()) {
       fields.push("rate_action");
       labels.push("Rates");
@@ -5861,7 +5885,7 @@ function fleetEquipmentReportMarkup(report, printMode = false) {
     const included = report.recorded.filter(r=>r.internal_cost!=null);
     const total = included.reduce((sum,r)=>sum+r.internal_cost,0);
     staySection = `<section><h3>Equipment From / To</h3>
-      <p>Recorded fleet locations only. Repeat scans at the same jobsite count as one stay. From and To show the days included in this report.</p>
+      <p>Stays are estimated between recorded locations, fuel deliveries, completed equipment moves and actual work order locations. Repeat records at one site count as one stay.</p>
       <p data-stay-total><strong>Recorded stay cost: ${included.length?money(total):"—"}</strong> · ${included.length} of ${report.recorded.length} stays priced</p>${table}</section>`;
   }
   const priced = report.intervals.filter(row=>row.internal_cost!=null);
@@ -5873,9 +5897,10 @@ async function renderFleetEquipmentReportView() {
   currentCfg = tableMap.fleetreport;
   $("viewTitle").textContent = currentCfg.title;
   $("viewSub").textContent = currentCfg.sub;
-  const [assets, equipmentRequests, fuelLogs, workOrders, truckingRequests, truckingRequestLines, rates, sites, merges] = await Promise.all([
+  const [assets, equipmentRequests, fuelLogs, workOrders, truckingRequests, truckingRequestLines, rates, sites, merges, moves] = await Promise.all([
     getPagedViewRows("assets"), getPagedViewRows("equipment_requests"), getPagedViewRows("fuel_logs"), getPagedViewRows("work_orders"), getPagedViewRows("trucking_requests"), getPagedViewRows("trucking_request_lines"),
     getPagedViewRows("fleet_internal_rates"),getPagedViewRows("fleet_site_events"),getPagedViewRows("jobsite_merges"),
+    getPagedViewRows("trucking_moves",{columns:"id,ticket_no,request_no,request_line_no,requested_equipment_label,service,destination,status,move_date,finalized_at"}),
   ]);
   const aliases = new Map(merges.map(m=>[m.old_key,m.canonical_name.trim()]));
   const canonical = value=>{
@@ -5904,7 +5929,7 @@ async function renderFleetEquipmentReportView() {
   }
   data.events.sort((a,b)=>a.asset_tag.localeCompare(b.asset_tag)||a.event_date.localeCompare(b.event_date));
   data.intervals = buildFleetLocationIntervals(data.events, assets);
-  data.recordedIntervals = recordedFleetIntervals(data.events, assets);
+  data.recordedIntervals = recordedFleetIntervals(fleetStayEvidence(data,moves,canonical), assets);
   productMeta.fleetReportData = data;
   const unique = (values) => [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   const options = (values, label) => `<option value="">All ${label}</option>${unique(values).map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
