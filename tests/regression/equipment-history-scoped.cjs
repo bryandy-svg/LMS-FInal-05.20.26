@@ -28,3 +28,23 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
   assert.equal(clipped.activity[0].internal_cost,300);
   assert.doesNotMatch(c.fleetEquipmentReportMarkup(clipped),/Equipment Location History/);
 }
+
+{
+  const c=vm.createContext({today:()=>'2026-12-24'});
+  vm.runInContext(functions(['fleetReportDate','fleetReportPreviousDate','buildFleetLocationIntervals','recordedFleetIntervals','fleetStayCost','fleetStayRows','fleetExportRows']),c);
+  const assets=[{id:'u',asset_tag:'A'}];
+  const events=[['09-01','Site'],['09-19','Other','Work Order'],['10-02','Other','Move Request'],['11-15','Site']].map(([day,location,source])=>({event_date:'2026-'+day,asset_tag:'A',location,source:source||'Fleet Location'}));
+  const data={intervals:c.recordedFleetIntervals(events,assets),rates:[{asset_id:'u',monthly_rate:1000,weekly_rate:300,daily_rate:50}]};
+  const recorded=c.fleetStayRows(data,{},assets);
+  assert.equal(recorded.length,1);
+  assert.equal(recorded[0].arrival,'2026-09-01');
+  assert.equal(recorded[0].to_date,'2026-12-24');
+  assert.equal(recorded[0].duration_days,115);
+  assert.equal(recorded[0].internal_cost,4050);
+  assert.equal(c.fleetExportRows({recorded,filters:{sections:['equipment_stays']}}).length,1);
+  const clipped=c.fleetStayRows(data,{from:'2026-12-01'},assets)[0];
+  assert.equal(clipped.arrival,'2026-09-01');
+  assert.equal(clipped.duration_days,24);
+  events.push({...events[0],location:'B',event_date:'2026-12-01'},{...events[0],event_date:'2026-12-11'});
+  assert.equal(c.recordedFleetIntervals(events,assets).length,3);
+}

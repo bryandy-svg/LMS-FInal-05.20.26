@@ -5581,7 +5581,7 @@ async function renderDerived(view) {
   $("content").innerHTML = `<section class="panel"><div class="empty">This live report shell is ready. The detailed Supabase report logic will be filled in the next passes.</div></section>`;
 }
 
-const fleetReportSectionDefaults = ["location_history", "activity_summary", "current_location", "event_detail"];
+const fleetReportSectionDefaults = ["equipment_stays", "location_history", "activity_summary", "current_location", "event_detail"];
 
 function fleetReportDate(value) {
   return String(value || "").slice(0, 10);
@@ -5663,6 +5663,12 @@ function fleetStayCost(from, to, rate) {
     internal_cost:units.reduce((sum,[n,,r])=>sum+n*Math.round(Number(r)*100),0)/100};
 }
 
+function recordedFleetIntervals(events, assets) {
+  // Jobsite aliases have already been resolved. Requests and service visits are not transfers.
+  const recorded = events.filter(e=>e.source === "Fleet Location" || e.source === "Current Fleet Record");
+  return buildFleetLocationIntervals(recorded, assets).map(row=>({...row, arrival:row.from_date}));
+}
+
 function fleetStayRows(data, filters, assets) {
   const byTag = new Map(assets.map(a=>[String(a.asset_tag||"").toLowerCase(),a]));
   const rates = new Map(data.rates.map(r=>[r.asset_id,r]));
@@ -5681,7 +5687,14 @@ function bindFleetRates(data) {
   const asset = $("fleetReportAsset"), panel = $("fleetRateEditor");
   if (!panel) return;
   const fields = ["monthly_rate","weekly_rate","daily_rate"];
-  const selected = () => data.assets.find(a=>a.asset_tag===asset.value);
+  const selected = () => data.assets.find(a=>a.asset_tag===panel.dataset.unit);
+  $("fleetReportHost").addEventListener("click",e=>{
+    const button=e.target.closest("[data-stay-rate]");
+    if (!button) return;
+    panel.dataset.unit=button.dataset.stayRate;
+    show();
+    $("fleetmonthly_rate").focus();
+  });
   function show() {
     const unit = selected();
     panel.hidden = !unit;
@@ -5689,8 +5702,9 @@ function bindFleetRates(data) {
     for (const field of fields) $("fleet"+field).value = rate?.[field] ?? "";
     $("fleetRateUnit").textContent = unit?.asset_tag || "";
   }
-  asset.addEventListener("change",show);
-  show();
+  const syncUnit = ()=>{ panel.dataset.unit=asset.value; show(); };
+  asset.addEventListener("change",syncUnit);
+  syncUnit();
   $("saveFleetRates").onclick = async event=>{
     const unit = selected();
     if (!unit || !panel.reportValidity()) return;
@@ -5771,6 +5785,7 @@ function filteredFleetReportData(filters = fleetReportFilters()) {
   const allowed = new Set(assets.map((asset) => String(asset.asset_tag || "").toLowerCase()));
   const events = (data.events || []).filter((row) => allowed.has(String(row.asset_tag || "").toLowerCase()) && (!filters.from || row.event_date >= filters.from) && (!filters.to || row.event_date <= filters.to) && (!filters.location || row.location === filters.location));
   const intervals = fleetStayRows(data,filters,assets);
+  const recorded = fleetStayRows({...data,intervals:data.recordedIntervals || []},filters,assets);
   const stays = new Map();
   for (const row of intervals) {
     if (!stays.has(row.asset_tag)) stays.set(row.asset_tag,[]);
@@ -5785,7 +5800,7 @@ function filteredFleetReportData(filters = fleetReportFilters()) {
     return { internal_cost, stay_days: periods.reduce((sum,r)=>sum+r.duration_days,0), asset_tag: asset.asset_tag, equipment_type: asset.type || asset.general_type || "", description: asset.name || "", current_location: asset.location || "", fuel_runs: fuel.length, gallons, work_orders: new Set(rows.filter((row) => row.source === "Work Order").map((row) => row.reference)).size, move_requests: new Set(rows.filter((row) => row.source === "Move Request").map((row) => row.reference)).size, location_changes: periods.length, last_activity: rows.map((row) => row.event_date).sort().pop() || "", status: asset.status || "" };
   });
   const currentByLocation = [...assets.filter(a=>!filters.location || a.location===filters.location).reduce((map, asset) => { const key = asset.location || "Unassigned"; const row = map.get(key) || { location: key, equipment_count: 0, active: 0, repair: 0, other: 0 }; row.equipment_count += 1; if (/repair|service|down/i.test(asset.status || "")) row.repair += 1; else if (/active|service|available|in service/i.test(asset.status || "")) row.active += 1; else row.other += 1; map.set(key, row); return map; }, new Map()).values()].sort((a, b) => b.equipment_count - a.equipment_count || a.location.localeCompare(b.location));
-  return { assets, events, intervals, activity, currentByLocation, filters };
+  return { assets, events, intervals, recorded, activity, currentByLocation, filters };
 }
 
 function fleetReportTable(rows, fields, labels, format = {}) {
@@ -5799,9 +5814,28 @@ function fleetEquipmentReportMarkup(report, printMode = false) {
   const activity = sections.has("activity_summary") && fleetReportTable(report.activity, ["asset_tag", "equipment_type", "description", "current_location", "fuel_runs", "gallons", "work_orders", "move_requests", "location_changes", "stay_days", "internal_cost", "last_activity", "status"], ["Asset #", "Type", "Description", "Current Location", "Fuel Runs", "Gallons", "Work Orders", "Moves", "Stays", "Days", "In-house Cost", "Last Activity", "Status"], { internal_cost:v=>v==null?"—":money(v), gallons: (value) => Number(value || 0).toFixed(2), last_activity: (value) => value ? esc(formatDisplayDate(value)) : "—" });
   const current = sections.has("current_location") && fleetReportTable(report.currentByLocation, ["location", "equipment_count", "active", "repair", "other"], ["Current Location", "Equipment", "Active / Available", "Repair / Down", "Other"]);
   const detail = sections.has("event_detail") && fleetReportTable(report.events, ["event_date", "asset_tag", "location", "source", "reference", "detail"], ["Date", "Asset #", "Location", "Event Source", "Reference", "Details"], { event_date: (value) => esc(formatDisplayDate(value)) });
+  let staySection = "";
+  if (sections.has("equipment_stays")) {
+    const fields = ["asset_tag","description","location","arrival","from_date","to_date","duration_days","breakdown","internal_cost"];
+    const labels = ["Asset #","Equipment","Jobsite","First recorded","From","To","Days","Rental breakdown","In-house cost"];
+    if (!printMode && isBryanOwner()) {
+      fields.push("rate_action");
+      labels.push("Rates");
+    }
+    const date = v=>esc(formatDisplayDate(v));
+    const table = fleetReportTable(report.recorded,fields,labels,{
+      arrival:date,from_date:date,to_date:date,internal_cost:v=>v==null?"—":money(v),
+      rate_action:(_,row)=>`<button type="button" class="rowbtn" data-stay-rate="${esc(row.asset_tag)}">${row.internal_cost==null?"Set rates":"Edit rates"}</button>`
+    });
+    const included = report.recorded.filter(r=>r.internal_cost!=null);
+    const total = included.reduce((sum,r)=>sum+r.internal_cost,0);
+    staySection = `<section><h3>Equipment From / To</h3>
+      <p>Recorded fleet locations only. Repeat scans at the same jobsite count as one stay. From and To show the days included in this report.</p>
+      <p><strong>Recorded stay cost: ${included.length?money(total):"—"}</strong> · ${included.length} of ${report.recorded.length} stays priced</p>${table}</section>`;
+  }
   const priced = report.intervals.filter(row=>row.internal_cost!=null);
   const estimate = priced.reduce((sum,row)=>sum+row.internal_cost,0);
-  return `<div class="fleet-report-document${printMode ? " print" : ""}"><div class="document-title"><strong>LMS IMPORTS</strong><h2>Fleet & Equipment Report</h2><span>${esc(period)}</span><small>Estimated stays from recorded locations through today or the selected end date. Current internal rates per stay within the period. No accounting entries.</small>${sections.has("location_history") || sections.has("activity_summary") ? `<p><strong>In-house cost: ${priced.length ? money(estimate) : "—"}</strong> · ${priced.length} of ${report.intervals.length} stays priced</p>` : ""}</div>${sections.has("location_history") ? `<section><h3>Equipment Location History</h3>${locationHistory}</section>` : ""}${sections.has("activity_summary") ? `<section><h3>Equipment Activity Summary</h3>${activity}</section>` : ""}${sections.has("current_location") ? `<section><h3>Current Fleet by Location</h3>${current}</section>` : ""}${sections.has("event_detail") ? `<section><h3>Detailed Equipment Events</h3>${detail}</section>` : ""}</div>`;
+  return `<div class="fleet-report-document${printMode ? " print" : ""}"><div class="document-title"><strong>LMS IMPORTS</strong><h2>Fleet & Equipment Report</h2><span>${esc(period)}</span><small>Current internal rates apply within the selected period. No accounting entries.</small>${sections.has("location_history") || sections.has("activity_summary") ? `<p><strong>Activity-based estimate (includes requests and work orders): ${priced.length ? money(estimate) : "—"}</strong> · ${priced.length} of ${report.intervals.length} stays priced</p>` : ""}</div>${staySection}${sections.has("location_history") ? `<section><h3>Equipment Location History</h3>${locationHistory}</section>` : ""}${sections.has("activity_summary") ? `<section><h3>Equipment Activity Summary</h3>${activity}</section>` : ""}${sections.has("current_location") ? `<section><h3>Current Fleet by Location</h3>${current}</section>` : ""}${sections.has("event_detail") ? `<section><h3>Detailed Equipment Events</h3>${detail}</section>` : ""}</div>`;
 }
 
 async function renderFleetEquipmentReportView() {
@@ -5812,7 +5846,7 @@ async function renderFleetEquipmentReportView() {
     getPagedViewRows("assets"), getPagedViewRows("equipment_requests"), getPagedViewRows("fuel_logs"), getPagedViewRows("work_orders"), getPagedViewRows("trucking_requests"), getPagedViewRows("trucking_request_lines"),
     getPagedViewRows("fleet_internal_rates"),getPagedViewRows("fleet_site_events"),getPagedViewRows("jobsite_merges"),
   ]);
-  const aliases = new Map(merges.map(m=>[m.old_key,m.canonical_name]));
+  const aliases = new Map(merges.map(m=>[m.old_key,m.canonical_name.trim()]));
   const canonical = value=>{
     let name = String(value||"").trim();
     const seen = new Set();
@@ -5839,12 +5873,13 @@ async function renderFleetEquipmentReportView() {
   }
   data.events.sort((a,b)=>a.asset_tag.localeCompare(b.asset_tag)||a.event_date.localeCompare(b.event_date));
   data.intervals = buildFleetLocationIntervals(data.events, assets);
+  data.recordedIntervals = recordedFleetIntervals(data.events, assets);
   productMeta.fleetReportData = data;
   const unique = (values) => [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   const options = (values, label) => `<option value="">All ${label}</option>${unique(values).map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
   const key = "fleet-sections-" + session.user.id;
   const picked = localStorage.getItem(key)?.split(",") || fleetReportSectionDefaults;
-  $("content").innerHTML = `<section class="panel fleet-report-controls"><div class="panel-head"><div class="panel-title"><strong>Fleet & Equipment Reports</strong><span>Leave From blank for all recorded history. Select an asset to review its stays. Check only the reports you want.</span></div></div><div class="fleet-report-filter-grid"><label>From<input type="date" id="fleetReportFrom"></label><label>To<input type="date" id="fleetReportTo" value="${today()}"></label><label>Asset #<select id="fleetReportAsset">${options(assets.map((row) => row.asset_tag), "assets")}</select></label><label>Location<select id="fleetReportLocation">${options([...data.assets,...data.events].map(row=>row.location), "locations")}</select></label><label>Equipment Type<select id="fleetReportType">${options(assets.map((row) => row.type || row.general_type), "types")}</select></label><label>Status<select id="fleetReportStatus">${options(assets.map((row) => row.status), "statuses")}</select></label></div><div class="fleet-report-section-picker"><button id="fleetClear" type="button">Clear all</button><button id="fleetAll" type="button">Select all</button>${[["location_history", "Location History"], ["activity_summary", "Activity Summary"], ["current_location", "Current Fleet by Location"], ["event_detail", "Detailed Events"]].map(([value, label]) => `<label><input type="checkbox" data-fleet-report-section value="${value}" ${picked.includes(value)?"checked":""}> ${label}</label>`).join("")}</div><div class="actions"><button class="primary" id="fleetReportApply">Apply Report</button><button id="fleetReportExcel">Excel</button><button id="fleetReportPrint">PDF / Print</button>${isBryanOwner()?'<button id="fleetMerge">Merge jobsites</button>':""}</div>
+  $("content").innerHTML = `<section class="panel fleet-report-controls"><div class="panel-head"><div class="panel-title"><strong>Fleet & Equipment Reports</strong><span>Leave From blank for all recorded history. Select an asset to review its stays. Check only the reports you want.</span></div></div><div class="fleet-report-filter-grid"><label>From<input type="date" id="fleetReportFrom"></label><label>To<input type="date" id="fleetReportTo" value="${today()}"></label><label>Asset #<select id="fleetReportAsset">${options(assets.map((row) => row.asset_tag), "assets")}</select></label><label>Location<select id="fleetReportLocation">${options([...data.assets,...data.events].map(row=>row.location), "locations")}</select></label><label>Equipment Type<select id="fleetReportType">${options(assets.map((row) => row.type || row.general_type), "types")}</select></label><label>Status<select id="fleetReportStatus">${options(assets.map((row) => row.status), "statuses")}</select></label></div><div class="fleet-report-section-picker"><button id="fleetClear" type="button">Clear all</button><button id="fleetAll" type="button">Select all</button>${[["equipment_stays", "Equipment From / To"], ["location_history", "Location History"], ["activity_summary", "Activity Summary"], ["current_location", "Current Fleet by Location"], ["event_detail", "Detailed Events"]].map(([value, label]) => `<label><input type="checkbox" data-fleet-report-section value="${value}" ${picked.includes(value)?"checked":""}> ${label}</label>`).join("")}</div><div class="actions"><button class="primary" id="fleetReportApply">Apply Report</button><button id="fleetReportExcel">Excel</button><button id="fleetReportPrint">PDF / Print</button>${isBryanOwner()?'<button id="fleetMerge">Merge jobsites</button>':""}</div>
     ${isBryanOwner()?`<p>Select an asset above to set in-house rates. These rates apply to all reported dates and never post to accounting.</p>
     <form id="fleetRateEditor" hidden><div class="toolbar"><strong id="fleetRateUnit"></strong>
     ${["monthly","weekly","daily"].map(k=>`<label>${k} ($)<input id="fleet${k}_rate" type="number" min="0" max="9999999999.99" step="0.01" required></label>`).join("")}
@@ -5887,6 +5922,7 @@ function renderFilteredFleetEquipmentReport() {
 function fleetExportRows(report) {
   const sections = new Set(report.filters.sections);
   const rows = [];
+  if (sections.has("equipment_stays")) report.recorded.forEach(row=>rows.push({report_section:"Equipment From / To",...row}));
   if (sections.has("location_history")) report.intervals.forEach((row) => rows.push({ report_section: "Location History", ...row }));
   if (sections.has("activity_summary")) report.activity.forEach((row) => rows.push({ report_section: "Activity Summary", ...row }));
   if (sections.has("current_location")) report.currentByLocation.forEach((row) => rows.push({ report_section: "Current Fleet by Location", ...row }));
