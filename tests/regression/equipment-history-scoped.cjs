@@ -8,7 +8,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
 {
   const c = vm.createContext({today:()=>'2026-12-24', esc:String,formatDisplayDate:String,money:String,
     truckingSimpleTable:rows=>JSON.stringify(rows)});
-  vm.runInContext(functions(['fleetStayCost','fleetStayRows','fleetReportPreviousDate','fleetReportDate','buildFleetLocationIntervals','filteredFleetReportData','fleetReportTable','fleetEquipmentReportMarkup','fleetExportRows']),c);
+  vm.runInContext(functions(['fleetStayCost','fleetStayRows','fleetReportPreviousDate','fleetReportDate','buildFleetLocationIntervals','groupedFleetStays','filteredFleetReportData','fleetReportTable','fleetEquipmentReportMarkup','fleetExportRows']),c);
   const rate={asset_id:'1',monthly_rate:1000,weekly_rate:300,daily_rate:50};
   assert.equal(c.fleetStayCost('2026-11-01','2026-12-17',rate).internal_cost,1750);
   assert.equal(c.fleetStayCost('2024-02-01','2024-02-29',rate).internal_cost,1000);
@@ -31,7 +31,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
 
 {
   const c=vm.createContext({today:()=>'2026-12-24'});
-  vm.runInContext(functions(['fleetReportDate','fleetReportPreviousDate','buildFleetLocationIntervals','recordedFleetIntervals','fleetStayCost','fleetStayRows','fleetExportRows']),c);
+  vm.runInContext(functions(['fleetReportDate','fleetReportPreviousDate','buildFleetLocationIntervals','recordedFleetIntervals','fleetStayEvidence','fleetStayCost','fleetStayRows','fleetExportRows']),c);
   const assets=[{id:'u',asset_tag:'A'}];
   const events=[['09-01','Site'],['09-19','Other','Work Order'],['10-02','Other','Move Request'],['11-15','Site']].map(([day,location,source])=>({event_date:'2026-'+day,asset_tag:'A',location,source:source||'Fleet Location'}));
   const data={intervals:c.recordedFleetIntervals(events,assets),rates:[{asset_id:'u',monthly_rate:1000,weekly_rate:300,daily_rate:50}]};
@@ -47,4 +47,19 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
   assert.equal(clipped.duration_days,24);
   events.push({...events[0],location:'B',event_date:'2026-12-01'},{...events[0],event_date:'2026-12-11'});
   assert.equal(c.recordedFleetIntervals(events,assets).length,3);
+  const history=c.fleetStayEvidence({assets,events:[],fuelLogs:[{asset_tag:'A',fuel_date:'2026-08-07',jobsite:'Old'}],workOrders:[{asset_tag:'A',actual_location:'Andersen',wo_date:'2026-08-28'}],truckingRequests:[],truckingRequestLines:[]},
+    ['Finalized','Scheduled'].map((status,i)=>({status,move_date:i?'2026-08-29':'2026-08-27',destination:'Mall Lot',requested_equipment_label:'A | Truck',service:'Equipment Move'})),v=>v==='Old'?'Andersen':v);
+  const stays=c.recordedFleetIntervals(history,assets);
+  assert.equal(stays.length,3);
+  assert.equal(stays[1].location,'Mall Lot');
+  assert.equal(stays[1].to_date,'2026-08-27');
+}
+
+{
+ const c=vm.createContext({formatDisplayDate:String,money:String});
+ vm.runInContext(functions(['groupedFleetStays']),c);
+ const rows=['Site B','Site A','site b'].map((location,i)=>({asset_tag:'A'+i,location,description:'Loader',duration_days:3,internal_cost:30}));
+ assert.equal(c.groupedFleetStays(rows).map(r=>r.asset_tag).join(','),'A1,A0,A2');
+ assert.equal(c.groupedFleetStays(rows,{location:'site b',description:'LOAD'}).length,2);
+ assert.equal(c.groupedFleetStays(rows,{location:'unknown'}).length,0);
 }

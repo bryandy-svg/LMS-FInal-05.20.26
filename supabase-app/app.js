@@ -5663,9 +5663,33 @@ function fleetStayCost(from, to, rate) {
     internal_cost:units.reduce((sum,[n,,r])=>sum+n*Math.round(Number(r)*100),0)/100};
 }
 
+function fleetStayEvidence(data, moves, canonical) {
+  const tags = new Map(data.assets.map(a=>[String(a.asset_tag||"").trim().toLowerCase(),a.asset_tag]));
+  const events = data.events.filter(e=>["Fleet Location","Current Fleet Record"].includes(e.source));
+  function add(tag,date,location,source,reference) {
+    const asset_tag=tags.get(String(tag||"").split("|")[0].trim().toLowerCase());
+    if (!asset_tag || !date || !location?.trim()) return;
+    events.push({asset_tag,event_date:fleetReportDate(date),location:canonical(location),source,reference});
+  }
+  for (const fuel of data.fuelLogs) {
+    if (!/void|cancel|revers|draft/i.test(fuel.status||"")) add(fuel.asset_tag,fuel.fuel_date,fuel.jobsite,"Fuel Run",fuel.report_no);
+  }
+  for (const wo of data.workOrders) add(wo.asset_tag,wo.wo_date,wo.actual_location,"WO actual location",wo.wo_no);
+  const lines=new Map(data.truckingRequestLines.map(line=>[[line.request_no,line.line_no].join("|"),line]));
+  const requests=new Map(data.truckingRequests.map(r=>[r.request_no,r]));
+  for (const move of moves) {
+    const request=requests.get(move.request_no);
+    if (move.status!=="Finalized" || !/^equipment move$/i.test(String(request?.service_needed||move.service||"").trim())) continue;
+    const line=lines.get([move.request_no,move.request_line_no].join("|"));
+    const date=move.move_date || (move.finalized_at && new Date(Date.parse(move.finalized_at)+36000000).toISOString().slice(0,10));
+    add(line?.asset_tag || move.requested_equipment_label,date,move.destination||line?.destination||request?.destination,"Completed Move",move.ticket_no);
+  }
+  return events;
+}
+
 function recordedFleetIntervals(events, assets) {
-  // Jobsite aliases have already been resolved. Requests and service visits are not transfers.
-  const recorded = events.filter(e=>e.source === "Fleet Location" || e.source === "Current Fleet Record");
+  // Only actual work locations, receiving units on fuel runs, and finalized moves qualify alongside fleet records.
+  const recorded = events.filter(e=>["Fleet Location","Current Fleet Record","Completed Move","Fuel Run","WO actual location"].includes(e.source));
   return buildFleetLocationIntervals(recorded, assets).map(row=>({...row, arrival:row.from_date}));
 }
 
@@ -5733,7 +5757,7 @@ function buildFleetLocationIntervals(events, assets) {
     const changes = [];
     // A same-day transfer belongs to the final site. Keep all evidence in Detailed Events.
     const daily = new Map();
-    const rank = e => ["Fuel Run","Work Order","Equipment Request","Move Request","Current Fleet Record","Fleet Location"].indexOf(e.source);
+    const rank = e => ["Work Order","WO actual location","Fuel Run","Equipment Request","Move Request","Completed Move","Current Fleet Record","Fleet Location"].indexOf(e.source);
     for (const event of rows) {
       const prior = daily.get(event.event_date);
       if (!prior || rank(event)>=rank(prior)) daily.set(event.event_date,event);
@@ -5767,8 +5791,22 @@ function buildFleetLocationIntervals(events, assets) {
   return intervals.sort((a, b) => a.asset_tag.localeCompare(b.asset_tag, undefined, { numeric: true, sensitivity: "base" }) || b.from_date.localeCompare(a.from_date));
 }
 
+function groupedFleetStays(rows, filters = {}) {
+  const tests = Object.entries(filters).filter(([,v])=>v.trim());
+  const key = r=>r.location.trim().toLowerCase();
+  return rows.filter(row=>tests.every(([field,query])=>{
+    const value = row[field];
+    let text = String(value ?? "");
+    if (["arrival","from_date","to_date"].includes(field)) text+=" "+formatDisplayDate(value);
+    if (field==="internal_cost") text+=" "+(value==null?"Rate not set":money(value));
+    return text.toLowerCase().includes(query.trim().toLowerCase());
+  })).sort((a,b)=>key(a).localeCompare(key(b),undefined,{numeric:true}) || key(a).localeCompare(key(b)) ||
+    a.asset_tag.localeCompare(b.asset_tag,undefined,{numeric:true}) || a.from_date.localeCompare(b.from_date));
+}
+
 function fleetReportFilters() {
   return {
+    stayFilters: productMeta.fleetReportData.stayFilters || {},
     from: $("fleetReportFrom")?.value || "",
     to: $("fleetReportTo")?.value || "",
     asset: $("fleetReportAsset")?.value || "",
@@ -5785,7 +5823,7 @@ function filteredFleetReportData(filters = fleetReportFilters()) {
   const allowed = new Set(assets.map((asset) => String(asset.asset_tag || "").toLowerCase()));
   const events = (data.events || []).filter((row) => allowed.has(String(row.asset_tag || "").toLowerCase()) && (!filters.from || row.event_date >= filters.from) && (!filters.to || row.event_date <= filters.to) && (!filters.location || row.location === filters.location));
   const intervals = fleetStayRows(data,filters,assets);
-  const recorded = fleetStayRows({...data,intervals:data.recordedIntervals || []},filters,assets);
+  const recorded = groupedFleetStays(fleetStayRows({...data,intervals:data.recordedIntervals || []},filters,assets),filters.stayFilters);
   const stays = new Map();
   for (const row of intervals) {
     if (!stays.has(row.asset_tag)) stays.set(row.asset_tag,[]);
@@ -5816,22 +5854,39 @@ function fleetEquipmentReportMarkup(report, printMode = false) {
   const detail = sections.has("event_detail") && fleetReportTable(report.events, ["event_date", "asset_tag", "location", "source", "reference", "detail"], ["Date", "Asset #", "Location", "Event Source", "Reference", "Details"], { event_date: (value) => esc(formatDisplayDate(value)) });
   let staySection = "";
   if (sections.has("equipment_stays")) {
-    const fields = ["asset_tag","description","location","arrival","from_date","to_date","duration_days","breakdown","internal_cost"];
-    const labels = ["Asset #","Equipment","Jobsite","First recorded","From","To","Days","Rental breakdown","In-house cost"];
+    const fields = ["asset_tag","description","location","arrival","from_date","to_date","duration_days","breakdown","internal_cost","evidence"];
+    const labels = ["Asset #","Equipment","Jobsite","First recorded","From","To","Days","Rental breakdown","In-house cost","Source"];
     if (!printMode && isBryanOwner()) {
       fields.push("rate_action");
       labels.push("Rates");
     }
     const date = v=>esc(formatDisplayDate(v));
-    const table = fleetReportTable(report.recorded,fields,labels,{
+    const siteKey = row=>row.location.trim().toLowerCase();
+    const groups = new Map();
+    for (const row of report.recorded) {
+      const key = siteKey(row);
+      const group = groups.get(key) || { assets:new Set(), days:0, priced:0, cost:0, stays:0 };
+      group.assets.add(row.asset_tag);
+      group.days+=row.duration_days;
+      group.stays++;
+      if (row.internal_cost!=null) { group.priced++; group.cost+=row.internal_cost; }
+      groups.set(key,group);
+    }
+    const table = truckingSimpleTable(report.recorded,fields,{
+      wrapClass:"fleet-report-table fleet-stays", labels, filters:false,
+      stayFilters:printMode ? null : report.filters.stayFilters || {},
+      printStays:printMode, groupBy:siteKey, groupLabel:(key,row)=>{
+        const g=groups.get(key);
+        return `<strong>${esc(row.location)}</strong> · ${g.assets.size} unit(s) · ${g.days} equipment-days · ${g.priced ? money(g.cost) : "—"} (${g.priced}/${g.stays} stays priced)`;
+      }, format:{
       arrival:date,from_date:date,to_date:date,internal_cost:v=>v==null?"—":money(v),
       rate_action:(_,row)=>`<button type="button" class="rowbtn" data-stay-rate="${esc(row.asset_tag)}">${row.internal_cost==null?"Set rates":"Edit rates"}</button>`
-    });
+    }});
     const included = report.recorded.filter(r=>r.internal_cost!=null);
     const total = included.reduce((sum,r)=>sum+r.internal_cost,0);
     staySection = `<section><h3>Equipment From / To</h3>
-      <p>Recorded fleet locations only. Repeat scans at the same jobsite count as one stay. From and To show the days included in this report.</p>
-      <p><strong>Recorded stay cost: ${included.length?money(total):"—"}</strong> · ${included.length} of ${report.recorded.length} stays priced</p>${table}</section>`;
+      <p>Stays are estimated between recorded locations, fuel deliveries, completed equipment moves and actual work order locations. Repeat records at one site count as one stay.</p>
+      <p data-stay-total><strong>Recorded stay cost: ${included.length?money(total):"—"}</strong> · ${included.length} of ${report.recorded.length} stays priced</p>${table}</section>`;
   }
   const priced = report.intervals.filter(row=>row.internal_cost!=null);
   const estimate = priced.reduce((sum,row)=>sum+row.internal_cost,0);
@@ -5842,9 +5897,10 @@ async function renderFleetEquipmentReportView() {
   currentCfg = tableMap.fleetreport;
   $("viewTitle").textContent = currentCfg.title;
   $("viewSub").textContent = currentCfg.sub;
-  const [assets, equipmentRequests, fuelLogs, workOrders, truckingRequests, truckingRequestLines, rates, sites, merges] = await Promise.all([
+  const [assets, equipmentRequests, fuelLogs, workOrders, truckingRequests, truckingRequestLines, rates, sites, merges, moves] = await Promise.all([
     getPagedViewRows("assets"), getPagedViewRows("equipment_requests"), getPagedViewRows("fuel_logs"), getPagedViewRows("work_orders"), getPagedViewRows("trucking_requests"), getPagedViewRows("trucking_request_lines"),
     getPagedViewRows("fleet_internal_rates"),getPagedViewRows("fleet_site_events"),getPagedViewRows("jobsite_merges"),
+    getPagedViewRows("trucking_moves",{columns:"id,ticket_no,request_no,request_line_no,requested_equipment_label,service,destination,status,move_date,finalized_at"}),
   ]);
   const aliases = new Map(merges.map(m=>[m.old_key,m.canonical_name.trim()]));
   const canonical = value=>{
@@ -5873,7 +5929,7 @@ async function renderFleetEquipmentReportView() {
   }
   data.events.sort((a,b)=>a.asset_tag.localeCompare(b.asset_tag)||a.event_date.localeCompare(b.event_date));
   data.intervals = buildFleetLocationIntervals(data.events, assets);
-  data.recordedIntervals = recordedFleetIntervals(data.events, assets);
+  data.recordedIntervals = recordedFleetIntervals(fleetStayEvidence(data,moves,canonical), assets);
   productMeta.fleetReportData = data;
   const unique = (values) => [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
   const options = (values, label) => `<option value="">All ${label}</option>${unique(values).map((value) => `<option value="${esc(value)}">${esc(value)}</option>`).join("")}`;
@@ -5896,6 +5952,29 @@ async function renderFleetEquipmentReportView() {
   };
   if ($("fleetMerge")) $("fleetMerge").onclick = e=>consolidateRepairLocations("actual_location",
     unique([...data.assets,...data.events].map(r=>r.location)).filter(n=>n!=="Unassigned").map(actual_location=>({actual_location})),e.currentTarget);
+  const host=$("fleetReportHost");
+  function updateStays() {
+    const report=filteredFleetReportData();
+    currentRows=fleetExportRows(report);
+    const template=document.createElement("template");
+    template.innerHTML=fleetEquipmentReportMarkup({...report,filters:{...report.filters,sections:["equipment_stays"]}});
+    const body=host.querySelector(".fleet-stays tbody");
+    body.replaceWith(template.content.querySelector(".fleet-stays tbody"));
+    host.querySelector("[data-stay-total]").replaceWith(template.content.querySelector("[data-stay-total]"));
+  }
+  host.addEventListener("input",event=>{
+    const field=event.target.dataset.stayFilter;
+    if (!field) return;
+    data.stayFilters ||= {};
+    data.stayFilters[field]=event.target.value;
+    updateStays();
+  });
+  host.addEventListener("click",event=>{
+    if (!event.target.closest("[data-clear-stays]")) return;
+    data.stayFilters={};
+    host.querySelectorAll("[data-stay-filter]").forEach(input=>input.value="");
+    updateStays();
+  });
   bindFleetRates(data);
   if ($("fleetRateEditor")) $("fleetRateEditor").onsubmit=e=>e.preventDefault();
   document.querySelectorAll(".fleet-report-filter-grid input,.fleet-report-filter-grid select").forEach(control=>control.addEventListener("change",renderFilteredFleetEquipmentReport));
@@ -5942,7 +6021,7 @@ function printFleetEquipmentReport() {
   if (!report.filters.sections.length) return alert("Select at least one report section.");
   const win = openInAppDocumentWindow("Fleet & Equipment Report");
   if (!win) return alert("Allow popups to print the Fleet & Equipment report.");
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Fleet & Equipment Report</title><style>@page{size:Letter landscape;margin:.25in}*{box-sizing:border-box}body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#17283a;font-size:11px}.document-title{text-align:center;border-bottom:3px solid #075f6d;padding-bottom:7px;margin-bottom:10px}.document-title strong,.document-title span,.document-title small{display:block}.document-title strong{color:#075f6d;font-size:17px;letter-spacing:.06em}.document-title h2{font-size:25px;margin:2px 0}.document-title span,.document-title small{color:#5c6b7d}.summary-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 11px}.summary-card{border:1px solid #cfd9e3;border-radius:5px;padding:6px 8px}.summary-card span{display:block;color:#5c6b7d;text-transform:uppercase;font-size:9px;font-weight:700}.summary-card strong{font-size:16px}section{margin:0 0 13px;break-inside:auto}section+section{border-top:2px solid #d9e2ea;padding-top:9px}h3{margin:0 0 5px;color:#075f6d;font-size:17px}.table-wrap{overflow:visible}table{width:100%;border-collapse:collapse;table-layout:auto}thead{display:table-header-group}th,td{border-bottom:1px solid #d8e0e8;padding:4px 5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eaf0f4;text-transform:uppercase;font-size:9px}td{font-size:10px}tr{break-inside:avoid}.table-tools,.table-filter-row{display:none!important}</style></head><body>${fleetEquipmentReportMarkup(report, true)}<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200))</script></body></html>`);
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Fleet & Equipment Report</title><style>@page{size:Letter landscape;margin:.25in}*{box-sizing:border-box}body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#17283a;font-size:11px}.document-title{text-align:center;border-bottom:3px solid #075f6d;padding-bottom:7px;margin-bottom:10px}.document-title strong,.document-title span,.document-title small{display:block}.document-title strong{color:#075f6d;font-size:17px;letter-spacing:.06em}.document-title h2{font-size:25px;margin:2px 0}.document-title span,.document-title small{color:#5c6b7d}.summary-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 11px}.summary-card{border:1px solid #cfd9e3;border-radius:5px;padding:6px 8px}.summary-card span{display:block;color:#5c6b7d;text-transform:uppercase;font-size:9px;font-weight:700}.summary-card strong{font-size:16px}section{margin:0 0 13px;break-inside:auto}section+section{border-top:2px solid #d9e2ea;padding-top:9px}h3{margin:0 0 5px;color:#075f6d;font-size:17px}.table-wrap{overflow:visible}table{width:100%;border-collapse:collapse;table-layout:auto}thead{display:table-header-group}th,td{border-bottom:1px solid #d8e0e8;padding:4px 5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eaf0f4;text-transform:uppercase;font-size:9px}td{font-size:10px}tr{break-inside:avoid}.fleet-stays [data-report-column="description"]{width:16%;max-width:155px;white-space:normal;overflow-wrap:anywhere}.fleet-stays .trucking-table-group-row td{background:#e8f0f4;font-weight:bold}.table-tools,.table-filter-row{display:none!important}</style></head><body>${fleetEquipmentReportMarkup(report, true)}<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200))</script></body></html>`);
   win.document.close();
 }
 
@@ -35056,14 +35135,14 @@ function truckingSimpleTable(rows, columns, options = {}) {
       ${values.map((value) => `<option value="${safe(value)}">${safe(value || "(Blank)")}</option>`).join("")}
     </select>`;
   };
-  if (!safeRows.length) {
+  if (!safeRows.length && !options.stayFilters) {
     return `<div class="empty">${safe(options.empty || "No records yet.")}</div>`;
   }
   return `
     <div class="tablewrap ${excelFilters ? "table-wrap" : ""} ${esc(options.wrapClass || "")}" data-trucking-column-count="${columns.length}"${options.tableTitle ? ` data-table-title="${safe(options.tableTitle)}"` : ""}>
       <div class="truck-visible-export-bar">
-        <button type="button" onclick="exportTruckingVisibleTable(this)">Excel – Visible Rows</button>
-        <button type="button" onclick="clearTruckingTableFilters(this)">Clear Column Filters</button>
+        ${options.printStays ? "" : '<button type="button" onclick="exportTruckingVisibleTable(this)">Excel – Visible Rows</button>'}
+        ${options.printStays ? "" : options.stayFilters ? '<button type="button" data-clear-stays>Clear Column Filters</button>' : '<button type="button" onclick="clearTruckingTableFilters(this)">Clear Column Filters</button>'}
       </div>
       <table>
         <thead>
@@ -35071,6 +35150,7 @@ function truckingSimpleTable(rows, columns, options = {}) {
             ${columns.map((col) => `<th data-report-column="${safe(col)}">${safe(labels[col] || col)}</th>`).join("")}
             ${options.actions ? `<th>Actions</th>` : ""}
           </tr>
+          ${options.stayFilters ? `<tr class="stay-filter-row">${columns.map(col=>col==="rate_action"?"<th></th>":`<th><input type="search" data-stay-filter="${safe(col)}" aria-label="Filter ${safe(labels[col])}" placeholder="Filter ${safe(labels[col])}" value="${safe(options.stayFilters[col] || "")}"></th>`).join("")}</tr>` : ""}
           ${filtersEnabled ? `<tr class="truck-filter-row filter-row">
             ${columns.map((col, index) => `<th data-report-column="${safe(col)}">${excelFilters
               ? `<input class="column-filter" data-col="${index}" placeholder="Filter ${safe(labels[col] || col)}" aria-label="Filter ${safe(labels[col] || col)}">`
@@ -35079,6 +35159,7 @@ function truckingSimpleTable(rows, columns, options = {}) {
           </tr>` : ""}
         </thead>
         <tbody>
+          ${options.stayFilters && !safeRows.length ? `<tr><td colspan="${columns.length}">No matching stays. Clear the column filters or adjust the report period.</td></tr>` : ""}
           ${safeRows.map((row, index) => {
             const groupValue = groupBy ? groupBy(row) : null;
             const previousGroup = groupBy && index > 0 ? groupBy(safeRows[index - 1]) : null;
