@@ -63,3 +63,20 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
  assert.equal(c.groupedFleetStays(rows,{location:'site b',description:'LOAD'}).length,2);
  assert.equal(c.groupedFleetStays(rows,{location:'unknown'}).length,0);
 }
+
+{
+ const c=vm.createContext({today:()=>'2026-12-24'});
+ vm.runInContext(functions(['fleetStayRows','fleetStayCost','fleetReportPreviousDate','fleetReportDate']),c);
+ const assets=[{asset_tag:'T1',id:1}];
+ const rate={asset_id:1,effective_from:'2026-11-01',monthly_rate:1000,weekly_rate:300,daily_rate:50};
+ const data={intervals:[{asset_tag:'T1',location:'Shop',from_date:'2026-10-31',to_date:'2026-12-10'}],rates:[rate]};
+ const rows=(filters={})=>c.fleetStayRows(data,filters,assets);
+ const past=rows({to:'2026-11-30'})[0];
+ data.rates.unshift({...rate,effective_from:'2026-12-01',weekly_rate:350,daily_rate:60},{...rate,effective_from:'2027-01-01',daily_rate:99});
+ assert.deepEqual(rows({to:'2026-11-30'})[0],past);
+ assert.equal(rows().length,1);
+ assert.equal(rows()[0].internal_cost,1530);
+ assert.equal(rows()[0].unpriced_days,1);
+ assert.equal(rows({from:'2026-12-01',to:'2026-12-01'})[0].internal_cost,60);
+ assert.equal(rows({to:'2026-10-31'})[0].internal_cost,null);
+}
