@@ -80,3 +80,30 @@ const assert=require('node:assert/strict'),vm=require('node:vm'),{functions}=req
  assert.equal(rows({from:'2026-12-01',to:'2026-12-01'})[0].internal_cost,60);
  assert.equal(rows({to:'2026-10-31'})[0].internal_cost,null);
 }
+
+(async()=>{
+  const fields = {}, saved = [], messages = [];
+  const $ = id => fields[id] ||= {dataset:{},isConnected:true,reportValidity:()=>true};
+  const c = vm.createContext({$,today:()=>'2026-12-24',esc:String,money:String,formatDisplayDate:String,
+    alert:m=>messages.push(m),invalidateViewReads:()=>{},supabase:{from:t=>{
+      assert.equal(t,'fleet_internal_rates');
+      return {insert:async row=>{saved.push(row);return {}}};
+    }}});
+  vm.runInContext(functions(['fleetRateEditorHtml','bindFleetRates']),c);
+  assert.match(c.fleetRateEditorHtml(),/Effective From/);
+  const rates=[{asset_id:7,effective_from:'2026-12-01',daily_rate:20,weekly_rate:90,monthly_rate:300}];
+  c.bindFleetRates({rates},{id:7,asset_tag:'TEST'});
+  assert.equal($('fleetdaily_rate').value,20);
+  const save=()=>$('saveFleetRates').onclick({currentTarget:$('saveFleetRates')});
+  $('fleetRateStart').value='2027-01-01';
+  $('fleetdaily_rate').value='25';
+  await save();
+  assert.equal(saved[0].asset_id,7);
+  assert.equal(saved[0].daily_rate,25);
+  assert.equal($('fleetdaily_rate').value,20);
+  assert.match($('fleetRateHistory').innerHTML,/Scheduled/);
+  $('fleetRateStart').value='2027-01-01';
+  await save();
+  assert.equal(saved.length,1);
+  assert.match(messages.at(-1),/already/);
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -5727,12 +5727,39 @@ function fleetStayRows(data, filters, assets) {
   });
 }
 
-function bindFleetRates(data) {
+function fleetRateEditorHtml() {
+  return `<form id="fleetRateEditor" hidden><div class="toolbar"><strong id="fleetRateUnit"></strong><label>Effective From<input id="fleetRateStart" type="date" required></label>
+    ${["monthly","weekly","daily"].map(k=>`<label>${k} ($)<input id="fleet${k}_rate" type="number" min="0" max="9999999999.99" step="0.01" required></label>`).join("")}
+    <button type="button" id="saveFleetRates">Save new rates</button></div><div id="fleetRateHistory" class="notice"></div></form>`;
+}
+
+async function openAssetRentalRates(unit) {
+  if (!isBryanOwner() || !unit?.id) return;
+  const dialog = document.createElement("dialog");
+  dialog.style.cssText = "width:min(840px,95vw);max-height:90vh;overflow:auto;border:1px solid #acbdbd;border-radius:14px;background:var(--panel,#fff);color:inherit";
+  dialog.innerHTML = '<div class="toolbar"><h3>In-house rental rates · '+esc(unit.asset_tag)+' '+esc(unit.name || "")+'</h3><button type="button">Close</button></div>'+
+    '<p>Rates apply to fleet reports from the effective date until the next change. Saving creates no accounting entry.</p><div class="rate-body">Loading rates…</div>';
+  dialog.querySelector("button").onclick = ()=>dialog.close();
+  dialog.onclose = ()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+  const body = dialog.querySelector(".rate-body");
+  try {
+    const {data:rates,error} = await supabase.from("fleet_internal_rates").select("*").eq("asset_id",unit.id);
+    if (error) throw error;
+    if (!dialog.open) return;
+    body.innerHTML = fleetRateEditorHtml();
+    bindFleetRates({rates},unit);
+  } catch(error) { body.textContent = "Unable to load rates. "+error.message; }
+}
+
+function bindFleetRates(data, standaloneUnit = null) {
   const asset = $("fleetReportAsset"), panel = $("fleetRateEditor");
   if (!panel) return;
   const fields = ["monthly_rate","weekly_rate","daily_rate"];
-  const selected = () => data.assets.find(a=>a.asset_tag===panel.dataset.unit);
-  $("fleetReportHost").addEventListener("click",e=>{
+  panel.onsubmit=e=>e.preventDefault();
+  const selected = () => standaloneUnit || data.assets.find(a=>a.asset_tag===panel.dataset.unit);
+  if (!standaloneUnit) $("fleetReportHost").addEventListener("click",e=>{
     const button=e.target.closest("[data-stay-rate]");
     if (!button) return;
     panel.dataset.unit=button.dataset.stayRate;
@@ -5751,8 +5778,8 @@ function bindFleetRates(data) {
     for (const field of fields) $("fleet"+field).value = rate?.[field] ?? "";
     $("fleetRateUnit").textContent = unit?.asset_tag || "";
   }
-  const syncUnit = ()=>{ panel.dataset.unit=asset.value; show(); };
-  asset.addEventListener("change",syncUnit);
+  const syncUnit = ()=>{ panel.dataset.unit=standaloneUnit?.asset_tag ?? asset.value; show(); };
+  if (!standaloneUnit) asset.addEventListener("change",syncUnit);
   syncUnit();
   $("saveFleetRates").onclick = async event=>{
     const unit = selected();
@@ -5769,9 +5796,9 @@ function bindFleetRates(data) {
       const {error} = await supabase.from("fleet_internal_rates").insert(record);
       if (error) throw error;
       data.rates.push(record);
-      if (selected()?.id===unit.id) show();
+      if (panel.isConnected && selected()?.id===unit.id) show();
       invalidateViewReads();
-      renderFilteredFleetEquipmentReport();
+      if (!standaloneUnit && panel.isConnected) renderFilteredFleetEquipmentReport();
       alert("Rates saved for "+unit.asset_tag+" effective "+formatDisplayDate(effective_from)+". No accounting entry was created.");
     } catch(error) { alert(error.message); }
     finally { button.disabled = false; }
@@ -5968,9 +5995,7 @@ async function renderFleetEquipmentReportView() {
   const picked = localStorage.getItem(key)?.split(",") || fleetReportSectionDefaults;
   $("content").innerHTML = `<section class="panel fleet-report-controls"><div class="panel-head"><div class="panel-title"><strong>Fleet & Equipment Reports</strong><span>Leave From blank for all recorded history. Select an asset to review its stays. Check only the reports you want.</span></div></div><div class="fleet-report-filter-grid"><label>From<input type="date" id="fleetReportFrom"></label><label>To<input type="date" id="fleetReportTo" value="${today()}"></label><label>Asset #<select id="fleetReportAsset">${options(assets.map((row) => row.asset_tag), "assets")}</select></label><label>Location<select id="fleetReportLocation">${options([...data.assets,...data.events].map(row=>row.location), "locations")}</select></label><label>Equipment Type<select id="fleetReportType">${options(assets.map((row) => row.type || row.general_type), "types")}</select></label><label>Status<select id="fleetReportStatus">${options(assets.map((row) => row.status), "statuses")}</select></label></div><div class="fleet-report-section-picker"><button id="fleetClear" type="button">Clear all</button><button id="fleetAll" type="button">Select all</button>${[["equipment_stays", "Equipment From / To"], ["location_history", "Location History"], ["activity_summary", "Activity Summary"], ["current_location", "Current Fleet by Location"], ["event_detail", "Detailed Events"]].map(([value, label]) => `<label><input type="checkbox" data-fleet-report-section value="${value}" ${picked.includes(value)?"checked":""}> ${label}</label>`).join("")}</div><div class="actions"><button class="primary" id="fleetReportApply">Apply Report</button><button id="fleetReportExcel">Excel</button><button id="fleetReportPrint">PDF / Print</button>${isBryanOwner()?'<button id="fleetMerge">Merge jobsites</button>':""}</div>
     ${isBryanOwner()?`<p>Select an asset above to set in-house rates. Each rate applies from its effective date until the next change. Earlier days without rates are excluded from cost totals.</p>
-    <form id="fleetRateEditor" hidden><div class="toolbar"><strong id="fleetRateUnit"></strong><label>Effective From<input id="fleetRateStart" type="date" required></label>
-    ${["monthly","weekly","daily"].map(k=>`<label>${k} ($)<input id="fleet${k}_rate" type="number" min="0" max="9999999999.99" step="0.01" required></label>`).join("")}
-    <button type="button" id="saveFleetRates">Save new rates</button></div><div id="fleetRateHistory" class="notice"></div></form>`:""}</section><section class="panel"><div id="fleetReportHost"></div></section>`;
+    ${fleetRateEditorHtml()}`:""}</section><section class="panel"><div id="fleetReportHost"></div></section>`;
   const boxes = [...document.querySelectorAll("[data-fleet-report-section]")];
   const refresh = () => {
     localStorage.setItem(key, boxes.filter(b=>b.checked).map(b=>b.value).join(","));
@@ -6007,7 +6032,6 @@ async function renderFleetEquipmentReportView() {
     updateStays();
   });
   bindFleetRates(data);
-  if ($("fleetRateEditor")) $("fleetRateEditor").onsubmit=e=>e.preventDefault();
   document.querySelectorAll(".fleet-report-filter-grid input,.fleet-report-filter-grid select").forEach(control=>control.addEventListener("change",renderFilteredFleetEquipmentReport));
   $("fleetReportApply").onclick = renderFilteredFleetEquipmentReport;
   $("fleetReportExcel").onclick = exportFleetEquipmentReport;
@@ -43188,7 +43212,7 @@ function assetRowHtml(asset, columns = assetVisibleColumns()) {
     : `<button class="rowbtn" type="button" data-asset-new-wo="${esc(asset.asset_tag)}">New WO</button>`;
   return `<tr data-asset-row="${esc(asset.asset_tag || "")}">
     ${columns.map(([key]) => `<td class="asset-col-${esc(key)}" data-col-key="${esc(key)}">${assetCellHtml(asset, key)}</td>`).join("")}
-    <td class="asset-col-actions"><div class="rowactions"><button class="rowbtn primary" type="button" data-asset-repair-quote="${esc(asset.asset_tag)}">Make Quote</button>${woButton}<button class="rowbtn" type="button" data-asset-history="${esc(asset.asset_tag)}">History</button><button class="rowbtn" type="button" data-asset-loc="${esc(asset.asset_tag)}">Loc</button><button class="rowbtn" type="button" data-asset-copy="${esc(asset.asset_tag)}">Copy</button><button class="rowbtn" type="button" data-asset-edit="${esc(asset.asset_tag)}">Edit</button>${/inactive|disposed/i.test(asset.status || "") ? "" : `<button class="rowbtn danger" type="button" data-asset-deactivate="${esc(asset.asset_tag)}">Deactivate</button>`}</div></td>
+    <td class="asset-col-actions"><div class="rowactions"><button class="rowbtn primary" type="button" data-asset-repair-quote="${esc(asset.asset_tag)}">Make Quote</button>${woButton}<button class="rowbtn" type="button" data-asset-history="${esc(asset.asset_tag)}">History</button><button class="rowbtn" type="button" data-asset-loc="${esc(asset.asset_tag)}">Loc</button>${isBryanOwner()?`<button class="rowbtn" type="button" data-asset-rates="${esc(asset.asset_tag)}">Rental rates</button>`:""}<button class="rowbtn" type="button" data-asset-copy="${esc(asset.asset_tag)}">Copy</button><button class="rowbtn" type="button" data-asset-edit="${esc(asset.asset_tag)}">Edit</button>${/inactive|disposed/i.test(asset.status || "") ? "" : `<button class="rowbtn danger" type="button" data-asset-deactivate="${esc(asset.asset_tag)}">Deactivate</button>`}</div></td>
   </tr>`;
 }
 
@@ -43265,6 +43289,7 @@ function saveAssetColumnChoice() {
 function bindAssetRows() {
   document.querySelectorAll("[data-asset-gallery]").forEach((b) => b.onclick = () => openAssetGalleryModal(currentRows.find((asset) => asset.asset_tag === b.dataset.assetGallery)));
   document.querySelectorAll("[data-asset-edit]").forEach((b) => b.onclick = () => openAssetModal(currentRows.find((asset) => asset.asset_tag === b.dataset.assetEdit)));
+  document.querySelectorAll("[data-asset-rates]").forEach(b=>b.onclick=()=>openAssetRentalRates(currentRows.find(a=>a.asset_tag===b.dataset.assetRates)));
   document.querySelectorAll("[data-asset-copy]").forEach((b) => b.onclick = () => openAssetCopyModal(currentRows.find((asset) => asset.asset_tag === b.dataset.assetCopy)));
   document.querySelectorAll("[data-asset-deactivate]").forEach((b) => b.onclick = () => deactivateAsset(b.dataset.assetDeactivate));
   document.querySelectorAll("[data-asset-loc]").forEach((b) => b.onclick = () => openAssetLocationModal(currentRows.find((asset) => asset.asset_tag === b.dataset.assetLoc)));
