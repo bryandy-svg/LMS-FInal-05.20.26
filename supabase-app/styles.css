@@ -3679,3 +3679,34 @@ table tbody td:has(.row-action-menu[open]) { z-index: 46; }
   }
   .aging-table-wrap td[data-aging-field="customer_po"] { min-width: 145px; }
 }
+
+.fleet-stays.tablewrap { max-width: 100%; overflow-x: auto; }
+.fleet-stays.tablewrap table [data-report-column="description"] {
+  width: 210px;
+  min-width: 150px;
+  max-width: 230px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.fleet-stays.tablewrap table [data-report-column="location"],
+.fleet-stays.tablewrap table [data-report-column="breakdown"] {
+  max-width: 260px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.fleet-stays .stay-filter-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 86px;
+  max-width: 180px;
+  padding: 6px;
+  font: inherit;
+  font-weight: normal;
+}
+.fleet-stays .trucking-table-group-row td {
+  background: #e5efee;
+  color: #174c50;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
