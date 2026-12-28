@@ -31859,11 +31859,7 @@ async function renderEquipmentRepairQueueView() {
   productMeta.assets = attachOpenWorkOrderToAssets([...assets,...outsideFleet.map(outsideRepairAsset)], workOrders).map(asset => {
     const completed = workOrders.filter(wo => String(wo.asset_tag || '').trim().toLowerCase()===String(asset.asset_tag || '').trim().toLowerCase() && !/void|cancel/i.test(wo.status || '') && (wo.invoice_no || /closed|complete|invoiced/i.test(wo.status || '')))
       .sort((a,b)=>String(b.wo_date || '').localeCompare(String(a.wo_date || '')))[0];
-    const requestDates=[...String(asset.notes || '').matchAll(/Repair requested (\d{1,2}\/\d{1,2}\/\d{4})/gi)];
-    const requestedAt=requestDates.length?new Date(requestDates.at(-1)[1]):null;
-    const completedAt=completed?new Date(completed.wo_date+'T23:59:59'):null;
-    const newerRequest=requestedAt && completedAt && requestedAt>completedAt && !repairQueueArchived(asset);
-    return {...asset,repair_requested_date:repairRequestDate(asset),_completedWo:!newerRequest?completed || null:null};
+    return classifyRepairRequest(asset, completed);
   });
   productMeta.locations = locations.map((l) => l.name).filter(Boolean).sort();
   productMeta.assetTypes = types.map((t) => t.name).filter(Boolean).sort();
@@ -43021,6 +43017,11 @@ function appendDatedNote(existing, note) {
   return [existing, line].filter(Boolean).join("\n");
 }
 
+function classifyRepairRequest(asset, completed) {
+  const date = repairRequestDate(asset);
+  const newerRequest = completed?.wo_date && date > String(completed.wo_date).slice(0,10) && !repairQueueArchived(asset);
+  return {...asset, repair_requested_date:date, _completedWo:newerRequest ? null : completed || null};
+}
 function repairRequestDate(asset) {
  if(asset.repair_requested_date)return asset.repair_requested_date;
  const matches=[...String(asset.notes||'').matchAll(/Repair requested (\d{1,2})\/(\d{1,2})\/(\d{4})/gi)];
