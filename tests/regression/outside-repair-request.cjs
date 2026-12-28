@@ -1,3 +1,11 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');const s=fs.readFileSync('supabase-app/app.js','utf8');const c={productMeta:{assets:[{id:'internal',asset_tag:'LMS-1',name:'Internal'}],outsideFleet:[{id:'external',reference:' PFM-SS04 ',description:'Bobcat T770',customer_name:'PFM'}]}};vm.createContext(c);for(const [start,end] of [['function outsideRepairAsset(', 'function fillEquipmentRepairRequestAsset('],['function repairRequestWorkOrderPrefill(','function bindEquipmentRepairQueue(']])vm.runInContext(s.slice(s.indexOf(start),s.indexOf(end)),c);c.repairRequestText=()=> 'Replace track pads';const a=c.selectedRepairRequestAsset('PFM-SS04 | Bobcat T770');assert.equal(a.id,'external');assert.equal(a._repairSource,'outside');assert.equal(c.selectedRepairRequestAsset('LMS-1').id,'internal');assert.equal(c.selectedRepairRequestAsset('unknown'),null);const pre=c.repairRequestWorkOrderPrefill({...a,repair_po_no:'28973',repair_jobsite_location:'Andersen'});assert.equal(pre.outsideReference,' PFM-SS04 ');assert.equal(pre.billToCustomer,'PFM');assert.equal(pre.customerPO,'28973');assert.equal(pre.jobsiteLocation,'Andersen');
 
 vm.runInContext(s.slice(s.indexOf('function repairRequestDate('),s.indexOf('function equipmentRepairQueueTable(')),c);assert.equal(c.repairRequestDate({repair_requested_date:'2026-11-24'}),'2026-11-24');assert.equal(c.repairRequestDate({notes:'Repair requested 9/3/2026'}),'2026-09-03');assert.equal(c.repairRequestDate({}), '');
+
+vm.runInContext(s.slice(s.indexOf('function repairQueueArchived('),s.indexOf('async function renderEquipmentRepairQueueView(')) + s.slice(s.indexOf('function classifyRepairRequest('),s.indexOf('function repairRequestDate(')),c);
+const priorWo={wo_date:'2026-11-13'};
+const request={repair_requested_date:'2026-12-18',notes:'Repair requested: Battery replacement'};
+assert.equal(c.classifyRepairRequest(request,priorWo)._completedWo,null);
+assert.equal(c.classifyRepairRequest({...request,notes:request.notes+' [Repair request cancelled]'},priorWo)._completedWo,priorWo);
+assert.equal(c.classifyRepairRequest({notes:'Repair requested 12/18/2026'},priorWo)._completedWo,null);
+assert.equal(c.classifyRepairRequest({...request,repair_requested_date:'2026-11-13'},priorWo)._completedWo,priorWo);
