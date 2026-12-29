@@ -22361,9 +22361,28 @@ function salesOrderInvoiceNotes(invoice = {}, order = {}) {
   return [...new Set([sourceNotes, customerInvoiceNotes].filter(Boolean))].join("\n\n");
 }
 
+async function savedInvoiceOrder(id, orderNo) {
+  const [headers, lines] = await Promise.all([
+    salesDeliveryRows("sales_orders", "id", [id]),
+    salesDeliveryRows("sales_order_lines", "order_id", [id])
+  ]);
+  const header = headers[0];
+  if (!header || header.order_no !== orderNo || /void|revers|cancel/i.test(header.status || "")) {
+    throw new Error("Sales order unavailable. Refresh Sales Orders before invoicing.");
+  }
+  // salesDeliveryRows deduplicates by row ID, preserving separate lines for the same SKU.
+  return { ...header, _lines: lines };
+}
+
 async function invoiceSalesOrder(orderNo, silent = false) {
-  const order = currentRows.find((row) => row.order_no === orderNo);
-  if (!order) return;
+  const listed = currentRows.find(row => row.order_no === orderNo);
+  if (!listed) return;
+  let order;
+  try {
+    order = await savedInvoiceOrder(listed.id, orderNo);
+  } catch (error) {
+    return alert(error.message || error);
+  }
   if (String(order.work_order_no || "").trim()) return alert(`${order.order_no} is linked to Work Order ${order.work_order_no}. Its parts are billed when the Work Order is finalized, so a separate Sales Order invoice is disabled to prevent duplicate billing and accounting entries.`);
   const billableLines = (order._lines || []).map((line) => {
     const issued = Number(line.issued_qty || 0);
@@ -22386,6 +22405,9 @@ async function invoiceSalesOrder(orderNo, silent = false) {
   const invoiceWindow = silent ? null : await confirmSalesOrderInvoiceDraft(order, billableLines, previousInvoices);
   if (!silent && !invoiceWindow) return;
   try {
+    if (!silent && JSON.stringify(await savedInvoiceOrder(order.id, orderNo)) !== JSON.stringify(order)) {
+      throw new Error("Sales order changed during review. No invoice created. Reopen the draft to review the latest quantities and prices.");
+    }
     const invoiceNo = await nextInvoiceNoByType("Parts Sales");
     const invoice = await upsertOneWithOptionalColumns("invoices", {
       invoice_no: invoiceNo,
