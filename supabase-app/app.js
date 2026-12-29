@@ -46694,6 +46694,7 @@ async function saveUserModal() {
 
 function formField(h, value) {
   const label = currentCfg.labels[currentCfg.heads.indexOf(h)] || h;
+  if (h === "parts_markup_percent") return `<div class="field"><label for="customerPartsMarkup">${esc(label)}</label><input id="customerPartsMarkup" type="number" step="0.01" data-field="${h}" value="${esc(value)}" aria-describedby="customerMarkupHelp"><small id="customerMarkupHelp">Markup applies to unit cost. Enter 40 to sell a $100 part for $140. Enter 0 to sell at cost, or leave blank to use the Product Master selling price.</small></div>`;
   if (h === "email" && ["vendors", "customers"].includes(currentView)) return `<div class="field wide"><label>${esc(label)}</label><textarea data-field="${h}" placeholder="primary@example.com; ap@example.com">${esc(value || "")}</textarea><small>Enter one or more addresses separated by commas, semicolons, or new lines.</small></div>`;
   if (h === "credit_status") return `<div class="field"><label>${esc(label)}</label><input class="suggest-input" data-field="${h}" list="creditStatusOptions" value="${esc(value || "Active")}" placeholder="Active, Hold, Blocked, or Inactive" autocomplete="off"><datalist id="creditStatusOptions"><option value="Active"></option><option value="Hold"></option><option value="Blocked"></option><option value="Inactive"></option></datalist></div>`;
   if (currentCfg?.table === "general_ledger" && h === "customer") {
