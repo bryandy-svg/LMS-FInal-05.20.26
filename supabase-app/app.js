@@ -16551,6 +16551,11 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
   $("modalSave").onclick = savePurchaseOrderModal;
   const daysInput = $("poBackorderDays");
   const orderDate = modalBody.querySelector('[data-product-field="po_date"]');
+  const priorPeriodPo = isPriorPeriodPo(po);
+  if (priorPeriodPo) {
+    orderDate.readOnly = true;
+    orderDate.insertAdjacentHTML("afterend", "<small>Original PO date retained. Receive opens the saved PO for receiving without saving edits.</small>");
+  }
   const expected = modalBody.querySelector('[data-product-field="expected_date"]');
   const previewEta = () => {
     const eta = repairPartsEta({po_date:orderDate.value,backorder_days:daysInput.value,expected_date:expected.value});
@@ -16601,7 +16606,7 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
     receiveButton.type = "button";
     receiveButton.className = "primary";
     receiveButton.textContent = "Receive";
-    if (hasPaidPartialReceipt(po)) {
+    if (hasPaidPartialReceipt(po) || priorPeriodPo) {
       receiveButton.title = "Receive remaining items from the saved PO";
       receiveButton.onclick = () => {
         if (closeModal() === false) return;
@@ -16622,7 +16627,12 @@ async function openPurchaseOrderModal(po = null, forceReadOnly = false) {
     closeBlanketButton.title = closeBlanketButton.disabled
       ? "Match the received vendor invoice first, then close the Blanket PO."
       : "Save any edits and permanently close this Blanket PO to additional receipts.";
+    if (priorPeriodPo && !closeBlanketButton.disabled) closeBlanketButton.title = "Close the saved blanket PO to further receipts without changing its original date.";
     closeBlanketButton.onclick = () => {
+      if (priorPeriodPo) {
+        if (closeModal() === false) return;
+        return closePurchaseOrder(po.po_no);
+      }
       const received = poReceivedTotal(po);
       const limit = Number(po.spending_limit || 0);
       const unused = Math.max(0, limit - received);
@@ -17400,7 +17410,7 @@ async function performPurchaseOrderSave({ receiveAfterSave = false, closeBlanket
       return;
     }
     if (isLockedAccountingDate(record.po_date) || isLockedAccountingDate(record.posting_date)) {
-      alert("This PO date is inside the closed accounting period.");
+      alert("This PO date is in a closed period. For an existing PO, choose Receive or Actions > GR and enter the receiving date.");
       return;
     }
     const redirected = editing && isCustomerPurchaseOrder(record) && record.linked_sales_order_no ? customerPoStockRedirections(editing,lineRows) : [];
@@ -18104,6 +18114,10 @@ async function postLandedCostInvoiceLedger(landedPo, sourcePoNo, costType = "Oth
   await upsertMany("general_ledger", rows, "id");
 }
 
+function isPriorPeriodPo(po) {
+  return Boolean(po?.id && (isLockedAccountingDate(po.po_date) || isLockedAccountingDate(po.posting_date)));
+}
+
 async function openGoodsReceiptModal(po) {
   await hydrateLineProducts(po?._lines || []);
   if (!po) return;
@@ -18119,7 +18133,7 @@ async function openGoodsReceiptModal(po) {
   $("modalBody").innerHTML = `
     <div class="form-grid">
       ${productInput("GR #", "gr_no", grNo)}
-      <div class="field"><label>Date</label><input data-product-field="gr_date" data-gr-date-input value="${esc(formatDisplayDate(today()))}" placeholder="mm/dd/yyyy" inputmode="numeric"></div>
+      <div class="field"><label for="grReceivingDate">Receiving date *</label><input id="grReceivingDate" data-product-field="gr_date" data-gr-date-input value="${isPriorPeriodPo(po) ? "" : esc(formatDisplayDate(today()))}" placeholder="mm/dd/yyyy" inputmode="numeric" required><small>Original PO date ${esc(formatDisplayDate(po.po_date))}. Enter the date received in an open period. Inventory and accounting use this date.</small></div>
       ${productInput("PO #", "po_no", po.po_no)}
       ${productInput("Vendor", "vendor", po.vendor || "")}
       <div class="field"><label>Vendor Invoice # <span aria-hidden="true">*</span></label><input data-product-field="vendor_invoice_no" value="${esc(paidDelivery ? "" : po.vendor_invoice_no || "")}" required aria-required="true" autocomplete="off"></div>
@@ -18341,7 +18355,8 @@ function normalizeGoodsReceiptDatesForSave() {
     const value = String(input.value || "").trim();
     if (!value && input.dataset.productField !== "gr_date") continue;
     const parsed = parseFlexibleDate(value);
-    if (!parsed) {
+    const date = new Date(parsed + "T00:00:00Z");
+    if (!parsed || !Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== parsed) {
       alert(`Enter ${input.dataset.productField === "gr_date" ? "the receipt date" : "each invoice date"} as mm/dd/yyyy.`);
       input.focus();
       return false;
@@ -18491,8 +18506,9 @@ async function saveGoodsReceiptModalOnce() {
       header.blanket_override_reason = reason;
     }
   }
-  if (isLockedAccountingDate(header.gr_date || today())) {
-    alert("This goods-receipt date is inside the closed accounting period.");
+  if (!header.gr_date || isLockedAccountingDate(header.gr_date)) {
+    alert("Enter a receiving date in an open accounting period. The original PO date stays unchanged.");
+    $("grReceivingDate")?.focus();
     return;
   }
   const missingWarehouse = rows.find((row) => !row.receipt_warehouse);
@@ -18522,7 +18538,7 @@ async function saveGoodsReceiptModalOnce() {
       await ensureWorkOrderAccountingAccounts(workOrders.some((wo) => wo.bill_to_customer && !/internal/i.test(wo.bill_to_customer)));
     }
     const grNo = header.gr_no;
-    const grDate = header.gr_date || today();
+    const grDate = header.gr_date;
     const receiptRows = rows.map((row, index) => {
       const invoiceNote = row.vendor_invoice_no ? `Invoice ${row.vendor_invoice_no}${row.vendor_invoice_date ? ` dated ${row.vendor_invoice_date}` : ""}${row.vendor_invoice_amount ? ` amount ${money(row.vendor_invoice_amount)}` : ""}` : "";
       const receiptRow = {
