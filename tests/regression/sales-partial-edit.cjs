@@ -12,9 +12,9 @@ const alerts = [];
 let draft;
 const context = vm.createContext({ alert: message => alerts.push(message), currentRows: [],
   getAll: async () => [], confirmSalesOrderInvoiceDraft: async (order, lines) => { draft = lines; return null; } });
-for (const name of ['salesOrderCanEdit', 'salesOrderPostedLinesPreserved', 'invoiceSalesOrder']) vm.runInContext(extract(name), context);
+for (const name of ['salesOrderCanEdit', 'salesOrderPostedLinesPreserved', 'savedInvoiceOrder', 'invoiceSalesOrder']) vm.runInContext(extract(name), context);
 const line = { product_id: 'part-1', qty: 10, issued_qty: 4, shipped_qty: 4, invoiced_qty: 4 };
-const order = { order_no: 'SO-test', invoice_no: 'INV-first', status: 'Partially Invoiced', _lines: [line] };
+const order = { id:'order-1', order_no: 'SO-test', invoice_no: 'INV-first', status: 'Partially Invoiced', _lines: [line] };
 assert.equal(context.salesOrderCanEdit(order), true);
 assert.equal(context.salesOrderCanEdit({ ...order, _lines: [{ ...line, qty: 4 }] }), false);
 for (const status of ['Paid', 'Void', 'Reversed', 'Cancelled']) assert.equal(context.salesOrderCanEdit({ ...order, status }), false);
@@ -25,6 +25,7 @@ assert.equal(context.salesOrderPostedLinesPreserved(order, [{ ...line, product_i
 assert.equal(context.salesOrderPostedLinesPreserved(order, [{ ...line, invoiced_qty: 0 }]), false);
 (async () => {
   context.currentRows = [order];
+  context.salesDeliveryRows = async table => table === 'sales_orders' ? [{...order, _lines:undefined}] : order._lines;
   await context.invoiceSalesOrder(order.order_no);
   assert.deepEqual(alerts, ['Nothing to invoice.']);
   assert.equal(draft, undefined);
@@ -33,6 +34,19 @@ assert.equal(context.salesOrderPostedLinesPreserved(order, [{ ...line, invoiced_
   assert.equal(draft.length, 1);
   assert.equal(draft[0].billQty, 3);
   assert.equal(draft[0].shipQty, 3);
+  const item = {id:'line-1',sku:'6999005',qty:8,issued_qty:8,price:1400};
+  order._lines = [item, {...item}];
+  let saved = [item];
+  context.salesDeliveryRows = async table => table === 'sales_orders' ? [{id:order.id,order_no:order.order_no}] : saved;
+  await context.invoiceSalesOrder(order.order_no);
+  assert.equal(draft.length,1);
+  assert.equal(draft[0].billQty*draft[0].price,11200);
+  saved = [item,{...item,id:'line-2'}];
+  await context.invoiceSalesOrder(order.order_no);
+  assert.equal(draft.length,2);
+  context.confirmSalesOrderInvoiceDraft = async () => { saved = [item]; return {closed:true}; };
+  await context.invoiceSalesOrder(order.order_no);
+  assert.match(alerts.at(-1),/changed during review/);
   assert.match(extract('salesOrderRowHtml'), /const canEdit = salesOrderCanEdit\(order\)/);
   assert.match(extract('openSalesOrderModal'), /!salesOrderCanEdit\(order\)/);
   assert.doesNotMatch(extract('setupSalesOrderModalFooter'), /disabled = .*unbilledShipped/);
