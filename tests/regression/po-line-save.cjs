@@ -51,3 +51,22 @@ vm.runInContext('let purchaseOrderSaveInProgress = false;\n' + extract('savePurc
   release(); await retry;
   console.log('PASS: stable PO lines, concurrent saves, totals, failure retention, deletion errors, and save lock.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+{
+  const input = {dataset:{productField:'gr_date'},focus(){}};
+  const ctx = {getAccountingCloseDate:()=> '2026-10-31',document:{querySelectorAll:()=>[input]},alert(){}};
+  vm.runInNewContext(require('../source.cjs').functions(['isPriorPeriodPo','isLockedAccountingDate','parseFlexibleDate','normalizeGoodsReceiptDatesForSave']),ctx);
+  const old = {id:1,po_date:'2026-10-31'};
+  assert.equal(ctx.isPriorPeriodPo(old),true);
+  assert.equal(ctx.isPriorPeriodPo({id:2,po_date:'2026-11-01'}),false);
+  assert.equal(ctx.isPriorPeriodPo(null),false);
+  for(const value of ['','11/31/2026','bad']) {
+    input.value=value;
+    assert.equal(ctx.normalizeGoodsReceiptDatesForSave(),false);
+  }
+  input.value='11/1/2026';
+  assert.equal(ctx.normalizeGoodsReceiptDatesForSave(),true);
+  assert.equal(input.value,'2026-11-01');
+  assert.equal(ctx.isLockedAccountingDate(input.value),false);
+  assert.equal(old.po_date,'2026-10-31');
+}
